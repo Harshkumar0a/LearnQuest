@@ -37,14 +37,24 @@ jobs:
       - name: Typecheck frontend
         run: npm run typecheck
 
+      - name: Verify public Supabase variables are set
+        env:
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$VITE_SUPABASE_URL" ] || [ -z "$VITE_SUPABASE_ANON_KEY" ]; then
+            echo "::error::Missing GitHub Actions Variables: VITE_SUPABASE_URL and/or VITE_SUPABASE_ANON_KEY. Add them under Settings -> Secrets and variables -> Actions -> Variables."
+            exit 1
+          fi
+          echo "Public Supabase build variables are present."
+
       - name: Build frontend for GitHub Pages
         run: npm run build
         env:
           VITE_APP_NAME: LearnQuest
-          VITE_USE_MOCK_DATA: ${{ vars.VITE_USE_MOCK_DATA || '' }}
-          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || '' }}
-          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY || '' }}
-          VITE_GOOGLE_CLIENT_ID: ${{ vars.VITE_GOOGLE_CLIENT_ID || '' }}
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
+          VITE_GOOGLE_CLIENT_ID: ${{ vars.VITE_GOOGLE_CLIENT_ID }}
 
       - name: Add SPA 404 fallback and .nojekyll
         run: |
