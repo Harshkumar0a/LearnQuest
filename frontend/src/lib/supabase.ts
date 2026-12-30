@@ -6,22 +6,21 @@ import { env, isSupabaseConfigured } from './env';
  * Never pass a service_role key to frontend code.
  * Security is enforced by PostgreSQL Row Level Security (RLS).
  */
-export const supabase: SupabaseClient | null =
-  !env.useMockData && isSupabaseConfigured
-    ? createClient(env.supabaseUrl, env.supabaseAnonKey, {
-        auth: {
-          persistSession: true,
-          autoRefreshToken: true,
-          detectSessionInUrl: true,
-          storageKey: 'learnquest-supabase-auth',
-        },
-      })
-    : null;
+export const supabase: SupabaseClient | null = isSupabaseConfigured
+  ? createClient(env.supabaseUrl, env.supabaseAnonKey, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+        storageKey: 'learnquest-supabase-auth',
+      },
+    })
+  : null;
 
 export function getSupabaseStatus() {
   return {
     configured: isSupabaseConfigured,
     active: supabase !== null,
-    mode: env.useMockData ? 'mock' : isSupabaseConfigured ? 'live' : 'unconfigured',
+    mode: isSupabaseConfigured ? 'live' : 'unconfigured',
   } as const;
 }

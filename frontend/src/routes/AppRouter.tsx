@@ -1,5 +1,5 @@
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { AppShell, AuthShell, ProtectedRoute } from '@/components/layout';
+import { AppShell, AuthShell, ProtectedRoute, PublicOnlyRoute } from '@/components/layout';
 import { AnalyticsPage } from '@/pages/AnalyticsPage';
 import { ContentManagementPage } from '@/pages/ContentManagementPage';
 import { DashboardPage } from '@/pages/DashboardPage';
@@ -27,12 +27,20 @@ export function AppRouter() {
   return (
     <HashRouter>
       <Routes>
-        {/* Authentication shell */}
-        <Route element={<AuthShell />}>
-          <Route path="/login" element={<LoginPage />} />
-          <Route path="/signup" element={<SignupPage />} />
-          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-          <Route path="/onboarding" element={<OnboardingPage />} />
+        {/* Public authentication routes (redirect signed-in users to /) */}
+        <Route element={<PublicOnlyRoute />}>
+          <Route element={<AuthShell />}>
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/signup" element={<SignupPage />} />
+            <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          </Route>
+        </Route>
+
+        {/* Onboarding requires an authenticated session */}
+        <Route element={<ProtectedRoute />}>
+          <Route element={<AuthShell />}>
+            <Route path="/onboarding" element={<OnboardingPage />} />
+          </Route>
         </Route>
 
         {/* Protected application routes */}

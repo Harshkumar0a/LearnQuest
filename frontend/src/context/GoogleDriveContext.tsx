@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { useAuth } from '@/context/AuthContext';
 import { isGoogleDriveConfigured } from '@/lib/env';
 import { supabase } from '@/lib/supabase';
 import {
@@ -74,6 +75,8 @@ interface GoogleDriveContextValue {
 const GoogleDriveContext = createContext<GoogleDriveContextValue | undefined>(undefined);
 
 export function GoogleDriveProvider({ children }: { children: ReactNode }) {
+  const { user } = useAuth();
+  const userId = user?.id ?? null;
   const [status, setStatus] = useState<GoogleDriveStatus>(() =>
     hasActiveDriveSession() ? 'connected' : 'disconnected',
   );
@@ -105,12 +108,21 @@ export function GoogleDriveProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    if (!userId) {
+      setMediaRecords([]);
+      setAccountLabel(null);
+      setLastVerifiedAt(null);
+      setFailedUploads([]);
+      setStatus('disconnected');
+      setError(null);
+      return;
+    }
     void refreshMedia();
-  }, [refreshMedia]);
+  }, [refreshMedia, userId]);
 
   // Attempt silent persistent connection check via server-side `drive-oauth` Edge Function
   useEffect(() => {
-    if (!supabase) return;
+    if (!supabase || !userId) return;
     let active = true;
 
     const trySilentRestore = async () => {
@@ -137,7 +149,7 @@ export function GoogleDriveProvider({ children }: { children: ReactNode }) {
           setError('Google Drive authorization was revoked or expired. Please reconnect.');
         }
       } catch {
-        // Edge Function not deployed yet — stay cleanly disconnected without throwing errors
+        // Edge Function unavailable — stay cleanly disconnected without throwing errors
       }
     };
 
@@ -145,7 +157,7 @@ export function GoogleDriveProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [userId]);
 
   const connect = useCallback(async () => {
     setError(null);

@@ -1,10 +1,7 @@
 /**
  * Centralized, typed access to Vite public environment variables.
- * Automatically activates live Supabase mode whenever VITE_SUPABASE_URL and
- * VITE_SUPABASE_ANON_KEY are configured (unless VITE_USE_MOCK_DATA=true).
- *
- * NOTE: Only VITE_* variables are exposed to the browser bundle.
- * Never prefix secrets (e.g. Client Secrets or service_role keys) with VITE_.
+ * Security rule: authentication is FAIL-CLOSED. Missing Supabase env vars
+ * never fall back to a demo/mock user or bypass ProtectedRoute.
  */
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL?.trim() || '';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim() || '';
@@ -13,13 +10,12 @@ const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim() || '';
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 export const isGoogleDriveConfigured = Boolean(googleClientId);
 
-const forceMock = import.meta.env.VITE_USE_MOCK_DATA === 'true';
-
 export const env = {
   appName: import.meta.env.VITE_APP_NAME?.trim() || 'LearnQuest',
   supabaseUrl,
   supabaseAnonKey,
   googleClientId,
-  apiBaseUrl: import.meta.env.VITE_API_BASE_URL?.trim() || 'http://localhost:8787',
-  useMockData: forceMock || !isSupabaseConfigured,
+  apiBaseUrl: import.meta.env.VITE_API_BASE_URL?.trim() || '',
+  // Kept strictly false so no build can silently bypass real Supabase Auth.
+  useMockData: false,
 } as const;
