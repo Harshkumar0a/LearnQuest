@@ -2,10 +2,11 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   base: '/LearnQuest/',
-  // Load .env.local from the repository root so secrets/config live in one place.
-  envDir: path.resolve(__dirname, '..'),
+  // Load frontend/.env.production for production builds, and root .env.local for local dev.
+  // CI/GitHub Actions environment variables always take precedence automatically.
+  envDir: mode === 'production' ? __dirname : path.resolve(__dirname, '..'),
   plugins: [react()],
   resolve: {
     alias: {
@@ -20,4 +21,4 @@ export default defineConfig({
     outDir: 'dist',
     sourcemap: false,
   },
-});
+}));
