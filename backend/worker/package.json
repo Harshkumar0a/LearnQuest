@@ -1,0 +1,16 @@
+{
+  "name": "learnquest-worker",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "typecheck": "tsc --noEmit",
+    "deploy": "echo \"Deployment disabled during initial setup. Configure wrangler.toml and secrets first.\""
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250129.0",
+    "typescript": "^5.7.3",
+    "wrangler": "^3.107.3"
+  }
+}

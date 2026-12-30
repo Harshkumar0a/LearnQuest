@@ -1,0 +1,11 @@
+# Cloudflare Worker local secrets template (Wrangler)
+# Copy this file to backend/worker/.dev.vars when ready to run locally.
+# NEVER commit .dev.vars to Git.
+
+SUPABASE_URL=
+SUPABASE_SERVICE_ROLE_KEY=
+R2_ACCOUNT_ID=
+R2_BUCKET_NAME=
+R2_PUBLIC_BASE_URL=
+AI_PROVIDER_API_KEY=
+ALLOWED_ORIGINS=http://localhost:5173

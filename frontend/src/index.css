@@ -1,0 +1,115 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * LearnQuest semantic color tokens
+ * Source: stitch_learnquest_gamified_lms_platform/learnquest_design_system.md
+ */
+:root {
+  --lq-primary: #005c55;
+  --lq-on-primary: #ffffff;
+  --lq-primary-container: #0f766e;
+  --lq-on-primary-container: #a3faef;
+  --lq-secondary: #904d00;
+  --lq-on-secondary: #ffffff;
+  --lq-secondary-container: #fe932c;
+  --lq-on-secondary-container: #663500;
+  --lq-tertiary: #7f4025;
+  --lq-on-tertiary: #ffffff;
+  --lq-tertiary-container: #9c573a;
+  --lq-on-tertiary-container: #ffe5db;
+  --lq-error: #ba1a1a;
+  --lq-on-error: #ffffff;
+  --lq-error-container: #ffdad6;
+  --lq-on-error-container: #93000a;
+  --lq-background: #f7faf8;
+  --lq-on-background: #181c1c;
+  --lq-surface: #f7faf8;
+  --lq-surface-dim: #d7dbd9;
+  --lq-surface-bright: #f7faf8;
+  --lq-surface-container-lowest: #ffffff;
+  --lq-surface-container-low: #f1f4f3;
+  --lq-surface-container: #ebefed;
+  --lq-surface-container-high: #e5e9e7;
+  --lq-surface-container-highest: #e0e3e1;
+  --lq-on-surface: #181c1c;
+  --lq-surface-variant: #d9e5e2;
+  --lq-on-surface-variant: #3e4947;
+  --lq-outline: #6e7977;
+  --lq-outline-variant: #bdc9c6;
+  --lq-inverse-surface: #2d3130;
+  --lq-inverse-on-surface: #eef1f0;
+  --lq-inverse-primary: #80d5cb;
+}
+
+.dark {
+  --lq-primary: #80d5cb;
+  --lq-on-primary: #003733;
+  --lq-primary-container: #0f766e;
+  --lq-on-primary-container: #a3faef;
+  --lq-secondary: #ffb77d;
+  --lq-on-secondary: #4d2600;
+  --lq-secondary-container: #d97707;
+  --lq-on-secondary-container: #3c1c00;
+  --lq-tertiary: #ffb598;
+  --lq-on-tertiary: #552007;
+  --lq-tertiary-container: #9c573a;
+  --lq-on-tertiary-container: #ffe5db;
+  --lq-error: #ffb4ab;
+  --lq-on-error: #690005;
+  --lq-error-container: #93000a;
+  --lq-on-error-container: #ffdad6;
+  --lq-background: #101414;
+  --lq-on-background: #e0e3e1;
+  --lq-surface: #101414;
+  --lq-surface-dim: #101414;
+  --lq-surface-bright: #363a39;
+  --lq-surface-container-lowest: #0b0f0e;
+  --lq-surface-container-low: #181c1c;
+  --lq-surface-container: #1c2020;
+  --lq-surface-container-high: #262b2a;
+  --lq-surface-container-highest: #313635;
+  --lq-on-surface: #e0e3e1;
+  --lq-surface-variant: #3e4947;
+  --lq-on-surface-variant: #bdc9c6;
+  --lq-outline: #889391;
+  --lq-outline-variant: #3e4947;
+  --lq-inverse-surface: #e0e3e1;
+  --lq-inverse-on-surface: #2d3130;
+  --lq-inverse-primary: #006a63;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--lq-surface);
+    color: var(--lq-on-surface);
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+
+  * {
+    border-color: var(--lq-outline-variant);
+  }
+}
+
+/* Tactile bottom-lip button elevation inspired by Stitch */
+.btn-tactile {
+  box-shadow: 0 2px 0 rgba(0, 42, 39, 0.28);
+}
+
+.btn-tactile:active {
+  transform: translateY(1px);
+  box-shadow: 0 1px 0 rgba(0, 42, 39, 0.2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

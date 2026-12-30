@@ -1,0 +1,15 @@
+# Copy to wrangler.toml before running `wrangler dev` with real Cloudflare bindings.
+# Do NOT commit wrangler.toml with real account IDs or resource identifiers.
+
+name = "learnquest-api"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+ENVIRONMENT = "development"
+ALLOWED_ORIGINS = "http://localhost:5173"
+
+# Uncomment after creating your Cloudflare R2 bucket:
+# [[r2_buckets]]
+# binding = "LEARNQUEST_MEDIA"
+# bucket_name = "your-r2-bucket-name"
