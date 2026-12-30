@@ -18,6 +18,7 @@ export interface MediaFileRecord {
   width: number | null;
   height: number | null;
   category: MediaCategory;
+  displayOrder: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -35,6 +36,7 @@ export interface CreateMediaFileInput {
   width?: number | null;
   height?: number | null;
   category: MediaCategory;
+  displayOrder?: number;
 }
 
 const LOCAL_STORAGE_KEY = 'learnquest_media_files_meta_v1';
@@ -78,6 +80,7 @@ function mapRow(row: Record<string, unknown>): MediaFileRecord {
     width: row.width !== null && row.width !== undefined ? Number(row.width) : null,
     height: row.height !== null && row.height !== undefined ? Number(row.height) : null,
     category: (row.category as MediaCategory) ?? 'note_image',
+    displayOrder: Number(row.display_order ?? 0),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
@@ -85,8 +88,7 @@ function mapRow(row: Record<string, unknown>): MediaFileRecord {
 
 /**
  * Metadata repository for private Google Drive images.
- * Stores ONLY metadata & Drive file IDs — never binary images or public URLs.
- * Enforces RLS when Supabase Auth is active.
+ * Supabase PostgreSQL is the permanent source of truth when authenticated.
  */
 export const mediaService = {
   async listMediaFiles(): Promise<MediaFileRecord[]> {
@@ -96,12 +98,14 @@ export const mediaService = {
 
     const { data: userData } = await supabase.auth.getUser();
     if (!userData.user) {
-      return loadLocalRecords();
+      return [];
     }
 
     const { data, error } = await supabase
       .from('media_files')
       .select('*')
+      .eq('user_id', userData.user.id)
+      .order('display_order', { ascending: true })
       .order('created_at', { ascending: false });
 
     if (error) {
@@ -116,12 +120,21 @@ export const mediaService = {
 
     if (supabase) {
       const { data: userData, error: authError } = await supabase.auth.getUser();
-      if (!authError && userData.user) {
-        const { data, error } = await supabase
-          .from('media_files')
-          .insert({
+      if (authError || !userData.user) {
+        throw new Error('You must be signed in to save image metadata.');
+      }
+
+      if (input.topicId && !isValidUuid(input.topicId)) {
+        throw new Error(
+          'Selected topic is not synced to Supabase yet. Refresh the page and select the synced topic before uploading.',
+        );
+      }
+
+      const { data, error } = await supabase
+        .from('media_files')
+        .upsert(
+          {
             user_id: userData.user.id,
-            // Only send FK UUIDs if the parent rows actually exist in Supabase as UUIDs.
             subject_id: isValidUuid(input.subjectId) ? input.subjectId : null,
             module_id: isValidUuid(input.moduleId) ? input.moduleId : null,
             topic_id: isValidUuid(input.topicId) ? input.topicId : null,
@@ -135,15 +148,17 @@ export const mediaService = {
             width: input.width ?? null,
             height: input.height ?? null,
             category: input.category,
-          })
-          .select('*')
-          .single();
+            display_order: input.displayOrder ?? 0,
+          },
+          { onConflict: 'user_id,drive_file_id' },
+        )
+        .select('*')
+        .single();
 
-        if (error) {
-          throw new Error(`Failed to save media metadata: ${error.message}`);
-        }
-        return mapRow(data as Record<string, unknown>);
+      if (error) {
+        throw new Error(`Failed to save media metadata in Supabase: ${error.message}`);
       }
+      return mapRow(data as Record<string, unknown>);
     }
 
     const localRecord: MediaFileRecord = {
@@ -162,6 +177,7 @@ export const mediaService = {
       width: input.width ?? null,
       height: input.height ?? null,
       category: input.category,
+      displayOrder: input.displayOrder ?? 0,
       createdAt: now,
       updatedAt: now,
     };
@@ -172,8 +188,15 @@ export const mediaService = {
   async deleteMediaRecord(id: string): Promise<void> {
     if (supabase) {
       const { data: userData } = await supabase.auth.getUser();
-      if (userData.user && isValidUuid(id)) {
-        const { error } = await supabase.from('media_files').delete().eq('id', id);
+      if (!userData.user) {
+        throw new Error('You must be signed in to delete media metadata.');
+      }
+      if (isValidUuid(id)) {
+        const { error } = await supabase
+          .from('media_files')
+          .delete()
+          .eq('id', id)
+          .eq('user_id', userData.user.id);
         if (error) throw new Error(`Failed to delete media metadata: ${error.message}`);
         return;
       }

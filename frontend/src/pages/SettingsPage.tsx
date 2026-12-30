@@ -1,10 +1,10 @@
-import { Database, HardDrive, ShieldCheck, Volume2 } from 'lucide-react';
+import { HardDrive, Volume2 } from 'lucide-react';
+import { ThemeStudio } from '@/components/common/ThemeStudio';
 import { Badge, Button, Card, ThemeToggle } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
 import { useGoogleDrive } from '@/context/GoogleDriveContext';
 import { useLearnQuestStore } from '@/context/LearnQuestStore';
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
-import { getSupabaseStatus } from '@/lib/supabase';
 
 export function SettingsPage() {
   useDocumentTitle('Settings');
@@ -12,28 +12,6 @@ export function SettingsPage() {
   const { state, updateSoundSettings, playUiSound } = useLearnQuestStore();
   const drive = useGoogleDrive();
   const { soundSettings } = state;
-  const supabaseStatus = getSupabaseStatus();
-
-  const integrations = [
-    {
-      name: 'Supabase Auth & PostgreSQL',
-      icon: Database,
-      status: supabaseStatus.configured ? 'Configured' : 'Needs credentials',
-      detail: 'VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY (public only — RLS enforced)',
-    },
-    {
-      name: 'Google Drive Personal Storage',
-      icon: HardDrive,
-      status: drive.status === 'connected' ? 'Connected' : drive.configured ? 'Ready to connect' : 'Needs client ID',
-      detail: 'VITE_GOOGLE_CLIENT_ID · scope: drive.file · in-memory access tokens only',
-    },
-    {
-      name: 'Private Media Access',
-      icon: ShieldCheck,
-      status: 'Private Blob URLs',
-      detail: 'Stores Drive file IDs in public.media_files — zero public links or binary DB blobs',
-    },
-  ];
 
   return (
     <div className="space-y-gutter-lg max-w-4xl">
@@ -44,7 +22,7 @@ export function SettingsPage() {
           </span>
           <div>
             <h2 className="font-display text-title-lg text-on-surface">
-              {user?.fullName ?? 'Guest Learner'}
+              {user?.fullName ?? 'Learner'}
             </h2>
             <p className="font-body text-body-md text-on-surface-variant">
               {user?.email ?? 'Not signed in'}
@@ -56,6 +34,9 @@ export function SettingsPage() {
           <ThemeToggle />
         </div>
       </Card>
+
+      {/* Premium Theme Studio (8 Presets synced to Supabase) */}
+      <ThemeStudio />
 
       {/* Google Drive Personal Storage */}
       <Card className="space-y-4">
@@ -106,9 +87,14 @@ export function SettingsPage() {
           {drive.accountLabel ? (
             <p className="text-success font-label">Account: {drive.accountLabel}</p>
           ) : null}
+          {drive.lastVerifiedAt ? (
+            <p className="text-on-surface-variant text-[12px]">
+              Last verified: {new Date(drive.lastVerifiedAt).toLocaleString()}
+            </p>
+          ) : null}
           {!drive.configured ? (
             <p className="text-warning">
-              Set <code className="font-mono">VITE_GOOGLE_CLIENT_ID</code> in <code className="font-mono">.env.local</code> to enable Connect Google Drive.
+              Google Drive connection is not yet available in this environment.
             </p>
           ) : null}
           {drive.error ? <p className="text-error">{drive.error}</p> : null}
@@ -211,32 +197,6 @@ export function SettingsPage() {
               onChange={(e) => updateSoundSettings({ reducedMotion: e.target.checked })}
             />
           </label>
-        </div>
-      </Card>
-
-      <Card className="space-y-4">
-        <div>
-          <h3 className="font-display text-title-lg text-on-surface">Environment &amp; Integrations</h3>
-          <p className="font-body text-body-md text-on-surface-variant">
-            No real credentials are required while mock mode is active.
-          </p>
-        </div>
-
-        <div className="divide-y divide-outline-variant/70">
-          {integrations.map(({ name, icon: Icon, status, detail }) => (
-            <div key={name} className="py-4 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-start gap-3">
-                <span className="h-9 w-9 rounded-DEFAULT bg-surface-variant/70 text-primary flex items-center justify-center shrink-0">
-                  <Icon className="h-4 w-4" aria-hidden="true" />
-                </span>
-                <div>
-                  <p className="font-label text-label-lg text-on-surface">{name}</p>
-                  <p className="font-mono text-[12px] text-on-surface-variant mt-0.5">{detail}</p>
-                </div>
-              </div>
-              <Badge variant="amber">{status}</Badge>
-            </div>
-          ))}
         </div>
       </Card>
     </div>

@@ -39,6 +39,16 @@ interface GisTokenClient {
   requestAccessToken: (overrideConfig?: { prompt?: string }) => void;
 }
 
+interface GisCodeResponse {
+  code?: string;
+  error?: string;
+  error_description?: string;
+}
+
+interface GisCodeClient {
+  requestCode: () => void;
+}
+
 interface GoogleAccountsOAuth2 {
   initTokenClient: (config: {
     client_id: string;
@@ -46,6 +56,15 @@ interface GoogleAccountsOAuth2 {
     callback: (response: GisTokenResponse) => void;
     error_callback?: (error: { type: string; message?: string }) => void;
   }) => GisTokenClient;
+  initCodeClient: (config: {
+    client_id: string;
+    scope: string;
+    ux_mode?: 'popup' | 'redirect';
+    access_type?: 'offline' | 'online';
+    prompt?: string;
+    callback: (response: GisCodeResponse) => void;
+    error_callback?: (error: { type: string; message?: string }) => void;
+  }) => GisCodeClient;
   revoke: (token: string, done?: () => void) => void;
 }
 
@@ -102,6 +121,41 @@ async function waitForGisScript(timeoutMs = 7000): Promise<GoogleAccountsOAuth2>
   throw new Error('Google Identity Services script failed to load. Check your network or ad blocker.');
 }
 
+/**
+ * Requests a one-time OAuth 2.0 authorization code via GIS popup (`ux_mode: 'popup'`).
+ * Pass this code to the server-side `drive-oauth` Edge Function with `redirect_uri: 'postmessage'`
+ * so the refresh token is exchanged and encrypted strictly server-side.
+ */
+export async function requestGoogleDriveAuthCode(): Promise<string> {
+  if (!env.googleClientId) {
+    throw new Error('VITE_GOOGLE_CLIENT_ID is not configured in your environment.');
+  }
+
+  const oauth2 = await waitForGisScript();
+
+  return new Promise<string>((resolve, reject) => {
+    const client = oauth2.initCodeClient({
+      client_id: env.googleClientId,
+      scope: GOOGLE_DRIVE_SCOPE,
+      ux_mode: 'popup',
+      access_type: 'offline',
+      prompt: 'consent',
+      callback: (response) => {
+        if (response.error || !response.code) {
+          reject(new Error(response.error_description || response.error || 'Authorization was cancelled.'));
+          return;
+        }
+        resolve(response.code);
+      },
+      error_callback: (err) => {
+        reject(new Error(err.message || err.type || 'Google authorization popup failed.'));
+      },
+    });
+
+    client.requestCode();
+  });
+}
+
 export async function connectGoogleDrive(): Promise<string> {
   if (!env.googleClientId) {
     throw new Error('VITE_GOOGLE_CLIENT_ID is not configured in your environment.');
@@ -147,6 +201,15 @@ export function disconnectGoogleDrive(): Promise<void> {
 
 export function hasActiveDriveSession(): boolean {
   return Boolean(getValidAccessToken());
+}
+
+/**
+ * Sets a short-lived access token obtained from the server-side `drive-oauth`
+ * Supabase Edge Function (strictly in memory — never localStorage/sessionStorage).
+ */
+export function setInMemoryDriveToken(accessToken: string, expiresInSeconds = 3600): void {
+  inMemoryAccessToken = accessToken;
+  tokenExpiresAt = Date.now() + expiresInSeconds * 1000;
 }
 
 async function driveFetch(url: string, init: RequestInit = {}): Promise<Response> {

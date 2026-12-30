@@ -20,7 +20,7 @@ export function TestSetupPage() {
   const [positiveMarks, setPositiveMarks] = useState(4);
   const [negativeMarks, setNegativeMarks] = useState(1);
   const [shuffleQuestions, setShuffleQuestions] = useState(true);
-  const [shuffleOptions, setShuffleOptions] = useState(false);
+  const [shuffleOptions, setShuffleOptions] = useState(true);
 
   const availablePool = state.mcqs.filter((q) => {
     if (scopeType === 'topic') return q.topicId === topicId;

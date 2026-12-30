@@ -1,6 +1,8 @@
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useAuth } from '@/context/AuthContext';
 import { defaultSoundSettings, playSound, type SoundSettings } from '@/lib/sound';
 import { normalizeQuestionHash, type ParsedSubject } from '@/lib/parsers';
+import { supabaseDb } from '@/services/supabaseDb';
 
 export interface LqSubject {
   id: string;
@@ -176,7 +178,7 @@ interface LearnQuestState {
   studyLog: { day: string; minutes: number }[];
 }
 
-const STORAGE_KEY = 'learnquest_state_v1';
+const STORAGE_PREFIX = 'learnquest_state_v2_';
 const AI_USER_DAILY_LIMIT = 10;
 const AI_GLOBAL_DAILY_BUDGET_NEURONS = 8000;
 const AI_ESTIMATED_NEURONS_PER_IMAGE = 160;
@@ -184,286 +186,66 @@ const AI_ESTIMATED_NEURONS_PER_IMAGE = 160;
 const todayUtc = () => new Date().toISOString().slice(0, 10);
 const uid = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 
-function createSeedState(): LearnQuestState {
-  const now = new Date().toISOString();
+function createEmptyState(): LearnQuestState {
   return {
-    subjects: [
-      {
-        id: 'sub-dist-db',
-        title: 'Distributed Databases',
-        description: 'Consensus protocols, sharding, replication topologies, and transaction isolation.',
-        category: 'Systems',
-        accentColor: '#005C55',
-      },
-      {
-        id: 'sub-os',
-        title: 'Operating Systems & Concurrency',
-        description: 'Scheduling, virtual memory, mutexes, deadlocks, and lock-free algorithms.',
-        category: 'Core CS',
-        accentColor: '#0F766E',
-      },
-      {
-        id: 'sub-dsa',
-        title: 'Data Structures & Algorithms',
-        description: 'Balanced trees, graphs, dynamic programming, and amortized analysis.',
-        category: 'Foundations',
-        accentColor: '#904D00',
-      },
-    ],
-    modules: [
-      { id: 'mod-dd-1', subjectId: 'sub-dist-db', title: 'Replication & Partitioning', estimatedMinutes: 75, order: 0 },
-      { id: 'mod-dd-2', subjectId: 'sub-dist-db', title: 'Raft Consensus & Leader Election', estimatedMinutes: 60, order: 1 },
-      { id: 'mod-os-1', subjectId: 'sub-os', title: 'Locks, Mutexes & Deadlocks', estimatedMinutes: 55, order: 0 },
-      { id: 'mod-dsa-1', subjectId: 'sub-dsa', title: 'B-Trees & Balanced Trees', estimatedMinutes: 65, order: 0 },
-    ],
-    topics: [
-      {
-        id: 'top-raft-leader',
-        subjectId: 'sub-dist-db',
-        moduleId: 'mod-dd-2',
-        title: 'Raft Consensus & Leader Election',
-        summary: 'How Raft guarantees election safety using terms, randomized timeouts, and majority quorums.',
-        subtopics: ['Server states (Follower/Candidate/Leader)', 'Randomized election timeouts', 'RequestVote RPC'],
-        notesText:
-          'Raft decomposes consensus into leader election, log replication, and safety.\n\n• Every server starts as a Follower.\n• If a Follower receives no heartbeat before its election timeout (typically 150ms–300ms), it increments its current term, transitions to Candidate, votes for itself, and broadcasts RequestVote RPCs.\n• A strict majority quorum (> N/2) guarantees at most one leader can be elected per term.',
-        practiceText:
-          '1. Calculate the minimum quorum size for clusters of size N = 3, 5, 7, and 9.\n2. Trace a split vote scenario when two candidates start an election in term 4 simultaneously.\n3. Explain why a candidate with a stale log cannot win an election.',
-        youtubeUrls: ['https://www.youtube.com/watch?v=vYp4LYbnnW8'],
-        images: [],
-        readTimeMinutes: 14,
-        completed: false,
-        order: 0,
-      },
-      {
-        id: 'top-raft-log',
-        subjectId: 'sub-dist-db',
-        moduleId: 'mod-dd-2',
-        title: 'Log Replication & Commit Index',
-        summary: 'How AppendEntries RPCs keep follower logs consistent with the elected leader.',
-        subtopics: ['AppendEntries heartbeat', 'Log Matching Property', 'Commit safety rule'],
-        notesText:
-          'Once a leader is elected, it accepts client commands and appends them to its local log.\n\n• The leader sends AppendEntries RPCs to followers.\n• Once a majority of nodes replicate an entry from the current term, the entry is committed.\n• Committed entries are applied to each state machine in log order.',
-        practiceText:
-          'Trace what happens when a follower falls behind by 4 log entries and reconnects after a network partition.',
-        youtubeUrls: [],
-        images: [],
-        readTimeMinutes: 16,
-        completed: true,
-        order: 1,
-      },
-      {
-        id: 'top-os-locks',
-        subjectId: 'sub-os',
-        moduleId: 'mod-os-1',
-        title: 'Mutexes, Semaphores & Priority Inversion',
-        summary: 'Core synchronization primitives and common concurrency hazards.',
-        subtopics: ['Binary vs counting semaphores', 'Ownership semantics', 'Priority inheritance'],
-        notesText:
-          'A mutex enforces strict ownership: only the thread that locked it may unlock it. A semaphore is a signaling mechanism that maintains a count of available resources.',
-        practiceText:
-          'Implement a bounded producer-consumer buffer using two counting semaphores and one mutex.',
-        youtubeUrls: [],
-        images: [],
-        readTimeMinutes: 18,
-        completed: true,
-        order: 0,
-      },
-      {
-        id: 'top-dsa-btrees',
-        subjectId: 'sub-dsa',
-        moduleId: 'mod-dsa-1',
-        title: 'B-Trees & Disk-Friendly Indexing',
-        summary: 'Why databases use high-fanout B-Trees and B+Trees instead of binary search trees.',
-        subtopics: ['Node branching factor', 'Page splits on insert', 'Range scans in B+Trees'],
-        notesText:
-          'B-Trees minimize disk I/O by packing hundreds of keys into a single page-sized node, reducing tree height to O(log_B N). B+Trees link leaf nodes together for fast sequential range scans.',
-        practiceText:
-          'Insert keys [10, 20, 5, 6, 12, 30, 7, 17] into a B-Tree of minimum degree t = 2.',
-        youtubeUrls: [],
-        images: [],
-        readTimeMinutes: 20,
-        completed: false,
-        order: 0,
-      },
-    ],
-    mcqs: [
-      {
-        id: 'mcq-1',
-        subjectId: 'sub-dist-db',
-        moduleId: 'mod-dd-2',
-        topicId: 'top-raft-leader',
-        question:
-          'In the Raft consensus algorithm, what happens if a Follower receives no heartbeat from the Leader before its election timeout expires?',
-        options: [
-          { label: 'A', text: 'It immediately promotes itself to Leader without requesting votes from peers.' },
-          { label: 'B', text: 'It increments its current term, transitions to Candidate, votes for itself, and sends RequestVote RPCs.' },
-          { label: 'C', text: 'It discards its uncommitted log entries and enters a passive read-only state.' },
-          { label: 'D', text: 'It broadcasts an AppendEntries RPC with an empty payload to discover the active Leader.' },
-        ],
-        correctLabel: 'B',
-        explanation:
-          'When an election timeout elapses without hearing from a valid Leader, the Follower starts a new election by incrementing its term, voting for itself, and issuing RequestVote RPCs.',
-        difficulty: 'medium',
-      },
-      {
-        id: 'mcq-2',
-        subjectId: 'sub-dist-db',
-        moduleId: 'mod-dd-2',
-        topicId: 'top-raft-leader',
-        question: 'In a Raft cluster with 5 nodes, what is the minimum number of votes required to elect a leader?',
-        options: [
-          { label: 'A', text: '2 votes' },
-          { label: 'B', text: '3 votes' },
-          { label: 'C', text: '4 votes' },
-          { label: 'D', text: '5 votes' },
-        ],
-        correctLabel: 'B',
-        explanation: 'A strict majority of N = 5 nodes is floor(5/2) + 1 = 3 votes.',
-        difficulty: 'easy',
-      },
-      {
-        id: 'mcq-3',
-        subjectId: 'sub-dist-db',
-        moduleId: 'mod-dd-2',
-        topicId: 'top-raft-log',
-        question: 'Which RPC does a Raft leader use to replicate log entries and send heartbeats?',
-        options: [
-          { label: 'A', text: 'RequestVote' },
-          { label: 'B', text: 'AppendEntries' },
-          { label: 'C', text: 'PrepareCommit' },
-          { label: 'D', text: 'SyncTerm' },
-        ],
-        correctLabel: 'B',
-        explanation: 'AppendEntries serves both as heartbeat (when entries are empty) and as log replication.',
-        difficulty: 'easy',
-      },
-      {
-        id: 'mcq-4',
-        subjectId: 'sub-os',
-        moduleId: 'mod-os-1',
-        topicId: 'top-os-locks',
-        question: 'What is the key semantic difference between a mutex and a binary semaphore?',
-        options: [
-          { label: 'A', text: 'A mutex enforces strict thread ownership; only the locking thread should unlock it.' },
-          { label: 'B', text: 'A mutex allows multiple threads inside the critical section simultaneously.' },
-          { label: 'C', text: 'A semaphore cannot be used for producer-consumer coordination.' },
-          { label: 'D', text: 'A binary semaphore automatically prevents priority inversion.' },
-        ],
-        correctLabel: 'A',
-        explanation: 'Mutexes have ownership semantics, whereas semaphores are signaling primitives.',
-        difficulty: 'medium',
-      },
-      {
-        id: 'mcq-5',
-        subjectId: 'sub-dsa',
-        moduleId: 'mod-dsa-1',
-        topicId: 'top-dsa-btrees',
-        question: 'Why do relational database indexes commonly prefer B+Trees over classic B-Trees?',
-        options: [
-          { label: 'A', text: 'B+Trees store values only in leaf nodes linked together, making range scans faster.' },
-          { label: 'B', text: 'B+Trees require zero balancing on insertions.' },
-          { label: 'C', text: 'B+Trees always have height 1 regardless of row count.' },
-          { label: 'D', text: 'B+Trees eliminate the need for disk pages.' },
-        ],
-        correctLabel: 'A',
-        explanation: 'Higher internal fanout and doubly-linked leaves make B+Trees optimal for range queries.',
-        difficulty: 'medium',
-      },
-    ],
-    flashcards: [
-      {
-        id: 'fc-1',
-        subjectId: 'sub-dist-db',
-        topicId: 'top-raft-leader',
-        front: 'Why does Raft require a strict majority quorum before electing a leader?',
-        back: 'Any two quorums of size > N/2 overlap by at least one server, which grants at most one vote per term—preventing split-brain leaders.',
-        easeFactor: 2.5,
-        intervalDays: 1,
-        repetitions: 2,
-        dueAt: now,
-      },
-      {
-        id: 'fc-2',
-        subjectId: 'sub-dist-db',
-        topicId: 'top-raft-leader',
-        front: 'What role do randomized election timeouts play in Raft?',
-        back: 'They reduce split votes by preventing followers from becoming candidates at the exact same instant.',
-        easeFactor: 2.5,
-        intervalDays: 2,
-        repetitions: 1,
-        dueAt: now,
-      },
-      {
-        id: 'fc-3',
-        subjectId: 'sub-os',
-        topicId: 'top-os-locks',
-        front: 'Define priority inversion in real-time scheduling.',
-        back: 'A high-priority task waits for a lock held by a low-priority task while a medium-priority task preempts the low-priority task.',
-        easeFactor: 2.4,
-        intervalDays: 3,
-        repetitions: 2,
-        dueAt: now,
-      },
-    ],
+    subjects: [],
+    modules: [],
+    topics: [],
+    mcqs: [],
+    flashcards: [],
     flashcardReviews: [],
     activeAttempt: null,
     completedAttempts: [],
-    xp: 4820,
-    streakDays: 18,
+    xp: 0,
+    streakDays: 0,
     dailyGoalMinutes: 60,
-    dailyCompletedMinutes: 45,
-    xpTransactions: [
-      {
-        id: 'xp-seed-1',
-        key: 'seed-btree-sprint',
-        source: 'test_submit',
-        amount: 85,
-        description: 'B-Trees MCQ Sprint (92% accuracy)',
-        createdAt: now,
-      },
-      {
-        id: 'xp-seed-2',
-        key: 'seed-flashcards-locks',
-        source: 'flashcard_review',
-        amount: 40,
-        description: 'Flashcard Deck: Locks (18 cards)',
-        createdAt: now,
-      },
-    ],
-    unlockedBadges: ['streak-14', 'quiz-90', 'note-crafter'],
+    dailyCompletedMinutes: 0,
+    xpTransactions: [],
+    unlockedBadges: [],
     soundSettings: defaultSoundSettings,
     aiGenerations: [],
     aiGlobalUsedNeuronsToday: 0,
     aiUtcDay: todayUtc(),
     studyLog: [
-      { day: 'Mon', minutes: 48 },
-      { day: 'Tue', minutes: 62 },
-      { day: 'Wed', minutes: 35 },
-      { day: 'Thu', minutes: 74 },
-      { day: 'Fri', minutes: 55 },
-      { day: 'Sat', minutes: 45 },
+      { day: 'Mon', minutes: 0 },
+      { day: 'Tue', minutes: 0 },
+      { day: 'Wed', minutes: 0 },
+      { day: 'Thu', minutes: 0 },
+      { day: 'Fri', minutes: 0 },
+      { day: 'Sat', minutes: 0 },
       { day: 'Sun', minutes: 0 },
     ],
   };
 }
 
-function loadInitialState(): LearnQuestState {
+function getStorageKeyForUser(userId: string | null): string | null {
+  if (!userId) return null;
+  return `${STORAGE_PREFIX}${userId}`;
+}
+
+function loadUserState(userId: string | null): LearnQuestState {
+  const key = getStorageKeyForUser(userId);
+  if (!key) return createEmptyState();
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return createSeedState();
-    const parsed = JSON.parse(raw) as LearnQuestState;
-    if (parsed.aiUtcDay !== todayUtc()) {
-      parsed.aiUtcDay = todayUtc();
-      parsed.aiGlobalUsedNeuronsToday = 0;
-    }
-    return { ...createSeedState(), ...parsed };
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return createEmptyState();
+    const parsed = JSON.parse(raw) as Partial<LearnQuestState>;
+    const empty = createEmptyState();
+    return {
+      ...empty,
+      ...parsed,
+      soundSettings: { ...empty.soundSettings, ...(parsed.soundSettings ?? {}) },
+    };
   } catch {
-    return createSeedState();
+    return createEmptyState();
   }
 }
 
 interface StoreContextValue {
   state: LearnQuestState;
+  dbError: string | null;
+  clearDbError: () => void;
+  refreshFromDatabase: () => Promise<void>;
   aiUserUsedToday: number;
   aiUserRemainingToday: number;
   aiGlobalRemainingNeurons: number;
@@ -520,19 +302,67 @@ function shuffle<T>(arr: T[]): T[] {
 }
 
 export function LearnQuestStoreProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<LearnQuestState>(() => loadInitialState());
+  const { user } = useAuth();
+  const userId = user?.id ?? null;
+  const [state, setState] = useState<LearnQuestState>(() => loadUserState(userId));
+  const [dbError, setDbError] = useState<string | null>(null);
 
-  const commit = useCallback((updater: (prev: LearnQuestState) => LearnQuestState) => {
-    setState((prev) => {
-      const next = updater(prev);
-      try {
-        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore quota errors gracefully
-      }
-      return next;
-    });
-  }, []);
+  const syncFromSupabase = useCallback(async () => {
+    if (!supabaseDb.isActive() || !userId) return;
+    try {
+      setDbError(null);
+      const remote = await supabaseDb.fetchAllUserData();
+      if (!remote) return;
+      setState((prev) => ({
+        ...prev,
+        subjects: remote.subjects,
+        modules: remote.modules,
+        topics: remote.topics,
+        mcqs: remote.mcqs,
+        flashcards: remote.flashcards,
+        xpTransactions: remote.xpTransactions,
+        xp: remote.xp,
+        streakDays: remote.streakDays,
+        dailyGoalMinutes: remote.dailyGoalMinutes,
+      }));
+    } catch (err) {
+      setDbError(err instanceof Error ? err.message : 'Failed to sync data from Supabase.');
+    }
+  }, [userId]);
+
+  // Load isolated state on auth change; when Supabase is live, DB overrides browser cache.
+  useEffect(() => {
+    if (!userId) {
+      setState(createEmptyState());
+      setDbError(null);
+      return;
+    }
+    if (supabaseDb.isActive()) {
+      void syncFromSupabase();
+    } else {
+      setState(loadUserState(userId));
+    }
+  }, [syncFromSupabase, userId]);
+
+  const commit = useCallback(
+    (updater: (prev: LearnQuestState) => LearnQuestState) => {
+      setState((prev) => {
+        const next = updater(prev);
+        if (!supabaseDb.isActive()) {
+          const key = getStorageKeyForUser(userId);
+          if (key) {
+            try {
+              window.localStorage.setItem(key, JSON.stringify(next));
+            } catch {
+              // Ignore quota errors gracefully
+            }
+          }
+        }
+        return next;
+      });
+    },
+    [userId],
+  );
 
   const playUiSound = useCallback(
     (effect: 'click' | 'correct' | 'wrong' | 'flip' | 'xp' | 'achievement' | 'levelup') => {
@@ -584,7 +414,25 @@ export function LearnQuestStoreProvider({ children }: { children: ReactNode }) {
 
   const addSubject = useCallback(
     (subject: Omit<LqSubject, 'id'>) => {
-      const created: LqSubject = { ...subject, id: uid('sub') };
+      const tempId = uid('sub');
+      const created: LqSubject = { ...subject, id: tempId };
+
+      if (supabaseDb.isActive()) {
+        setDbError(null);
+        supabaseDb
+          .createSubject(subject)
+          .then((remote) => {
+            commit((prev) => ({
+              ...prev,
+              subjects: [...prev.subjects.filter((s) => s.id !== tempId && s.id !== remote.id), remote],
+            }));
+          })
+          .catch((err: unknown) => {
+            setDbError(err instanceof Error ? err.message : 'Failed to save subject to Supabase.');
+          });
+        return created;
+      }
+
       commit((prev) => ({ ...prev, subjects: [...prev.subjects, created] }));
       return created;
     },
@@ -593,16 +441,25 @@ export function LearnQuestStoreProvider({ children }: { children: ReactNode }) {
 
   const updateSubject = useCallback(
     (id: string, patch: Partial<LqSubject>) => {
+      const prevSubjects = state.subjects;
       commit((prev) => ({
         ...prev,
         subjects: prev.subjects.map((s) => (s.id === id ? { ...s, ...patch } : s)),
       }));
+      if (supabaseDb.isActive()) {
+        setDbError(null);
+        supabaseDb.updateSubject(id, patch).catch((err: unknown) => {
+          commit((prev) => ({ ...prev, subjects: prevSubjects }));
+          setDbError(err instanceof Error ? err.message : 'Failed to update subject.');
+        });
+      }
     },
-    [commit],
+    [commit, state.subjects],
   );
 
   const deleteSubject = useCallback(
     (id: string) => {
+      const snapshot = state;
       commit((prev) => ({
         ...prev,
         subjects: prev.subjects.filter((s) => s.id !== id),
@@ -611,19 +468,44 @@ export function LearnQuestStoreProvider({ children }: { children: ReactNode }) {
         mcqs: prev.mcqs.filter((q) => q.subjectId !== id),
         flashcards: prev.flashcards.filter((f) => f.subjectId !== id),
       }));
+      if (supabaseDb.isActive()) {
+        setDbError(null);
+        supabaseDb.deleteSubject(id).catch((err: unknown) => {
+          setState(snapshot);
+          setDbError(err instanceof Error ? err.message : 'Failed to delete subject.');
+        });
+      }
     },
-    [commit],
+    [commit, state],
   );
 
   const addModule = useCallback(
     (subjectId: string, title: string, estimatedMinutes = 45) => {
+      const order = state.modules.filter((m) => m.subjectId === subjectId).length;
       const created: LqModule = {
         id: uid('mod'),
         subjectId,
         title,
         estimatedMinutes,
-        order: state.modules.filter((m) => m.subjectId === subjectId).length,
+        order,
       };
+
+      if (supabaseDb.isActive()) {
+        setDbError(null);
+        supabaseDb
+          .createModule(subjectId, title, estimatedMinutes, order)
+          .then((remote) => {
+            commit((prev) => ({
+              ...prev,
+              modules: [...prev.modules.filter((m) => m.id !== remote.id), remote],
+            }));
+          })
+          .catch((err: unknown) => {
+            setDbError(err instanceof Error ? err.message : 'Failed to save module to Supabase.');
+          });
+        return created;
+      }
+
       commit((prev) => ({ ...prev, modules: [...prev.modules, created] }));
       return created;
     },
@@ -632,16 +514,24 @@ export function LearnQuestStoreProvider({ children }: { children: ReactNode }) {
 
   const renameModule = useCallback(
     (id: string, title: string) => {
+      const prevModules = state.modules;
       commit((prev) => ({
         ...prev,
         modules: prev.modules.map((m) => (m.id === id ? { ...m, title } : m)),
       }));
+      if (supabaseDb.isActive()) {
+        supabaseDb.updateModule(id, { title }).catch((err: unknown) => {
+          commit((prev) => ({ ...prev, modules: prevModules }));
+          setDbError(err instanceof Error ? err.message : 'Failed to rename module.');
+        });
+      }
     },
-    [commit],
+    [commit, state.modules],
   );
 
   const moveModule = useCallback(
     (id: string, direction: 'up' | 'down') => {
+      let updates: { id: string; sort_order: number }[] = [];
       commit((prev) => {
         const target = prev.modules.find((m) => m.id === id);
         if (!target) return prev;
@@ -653,29 +543,45 @@ export function LearnQuestStoreProvider({ children }: { children: ReactNode }) {
         if (swapIdx < 0 || swapIdx >= siblings.length) return prev;
         const reordered = [...siblings];
         [reordered[idx], reordered[swapIdx]] = [reordered[swapIdx], reordered[idx]];
+        updates = reordered.map((m, i) => ({ id: m.id, sort_order: i }));
         const orderMap = new Map(reordered.map((m, i) => [m.id, i]));
         return {
           ...prev,
           modules: prev.modules.map((m) => (orderMap.has(m.id) ? { ...m, order: orderMap.get(m.id)! } : m)),
         };
       });
+      if (supabaseDb.isActive() && updates.length > 0) {
+        Promise.all(updates.map((u) => supabaseDb.updateModule(u.id, { sort_order: u.sort_order }))).catch(
+          (err: unknown) => {
+            setDbError(err instanceof Error ? err.message : 'Failed to reorder modules.');
+          },
+        );
+      }
     },
     [commit],
   );
 
   const deleteModule = useCallback(
     (id: string) => {
+      const snapshot = state;
       commit((prev) => ({
         ...prev,
         modules: prev.modules.filter((m) => m.id !== id),
         topics: prev.topics.filter((t) => t.moduleId !== id),
       }));
+      if (supabaseDb.isActive()) {
+        supabaseDb.deleteModule(id).catch((err: unknown) => {
+          setState(snapshot);
+          setDbError(err instanceof Error ? err.message : 'Failed to delete module.');
+        });
+      }
     },
-    [commit],
+    [commit, state],
   );
 
   const addTopic = useCallback(
     (subjectId: string, moduleId: string, title: string, summary = '') => {
+      const order = state.topics.filter((t) => t.moduleId === moduleId).length;
       const created: LqTopic = {
         id: uid('top'),
         subjectId,
@@ -689,8 +595,25 @@ export function LearnQuestStoreProvider({ children }: { children: ReactNode }) {
         images: [],
         readTimeMinutes: 15,
         completed: false,
-        order: state.topics.filter((t) => t.moduleId === moduleId).length,
+        order,
       };
+
+      if (supabaseDb.isActive()) {
+        setDbError(null);
+        supabaseDb
+          .createTopic(subjectId, moduleId, title, summary, order)
+          .then((remote) => {
+            commit((prev) => ({
+              ...prev,
+              topics: [...prev.topics.filter((t) => t.id !== remote.id), remote],
+            }));
+          })
+          .catch((err: unknown) => {
+            setDbError(err instanceof Error ? err.message : 'Failed to save topic to Supabase.');
+          });
+        return created;
+      }
+
       commit((prev) => ({ ...prev, topics: [...prev.topics, created] }));
       return created;
     },
@@ -703,12 +626,18 @@ export function LearnQuestStoreProvider({ children }: { children: ReactNode }) {
         ...prev,
         topics: prev.topics.map((t) => (t.id === id ? { ...t, ...patch } : t)),
       }));
+      if (supabaseDb.isActive()) {
+        supabaseDb.updateTopic(id, patch).catch((err: unknown) => {
+          setDbError(err instanceof Error ? err.message : 'Failed to update topic.');
+        });
+      }
     },
     [commit],
   );
 
   const moveTopic = useCallback(
     (id: string, direction: 'up' | 'down') => {
+      let updates: { id: string; order: number }[] = [];
       commit((prev) => {
         const target = prev.topics.find((t) => t.id === id);
         if (!target) return prev;
@@ -720,24 +649,39 @@ export function LearnQuestStoreProvider({ children }: { children: ReactNode }) {
         if (swapIdx < 0 || swapIdx >= siblings.length) return prev;
         const reordered = [...siblings];
         [reordered[idx], reordered[swapIdx]] = [reordered[swapIdx], reordered[idx]];
+        updates = reordered.map((t, i) => ({ id: t.id, order: i }));
         const orderMap = new Map(reordered.map((t, i) => [t.id, i]));
         return {
           ...prev,
           topics: prev.topics.map((t) => (orderMap.has(t.id) ? { ...t, order: orderMap.get(t.id)! } : t)),
         };
       });
+      if (supabaseDb.isActive() && updates.length > 0) {
+        Promise.all(updates.map((u) => supabaseDb.updateTopic(u.id, { order: u.order }))).catch(
+          (err: unknown) => {
+            setDbError(err instanceof Error ? err.message : 'Failed to reorder topics.');
+          },
+        );
+      }
     },
     [commit],
   );
 
   const deleteTopic = useCallback(
     (id: string) => {
+      const snapshot = state;
       commit((prev) => ({
         ...prev,
         topics: prev.topics.filter((t) => t.id !== id),
       }));
+      if (supabaseDb.isActive()) {
+        supabaseDb.deleteTopic(id).catch((err: unknown) => {
+          setState(snapshot);
+          setDbError(err instanceof Error ? err.message : 'Failed to delete topic.');
+        });
+      }
     },
-    [commit],
+    [commit, state],
   );
 
   const toggleTopicComplete = useCallback(
@@ -749,6 +693,15 @@ export function LearnQuestStoreProvider({ children }: { children: ReactNode }) {
         ...prev,
         topics: prev.topics.map((t) => (t.id === id ? { ...t, completed: nextCompleted } : t)),
       }));
+      if (supabaseDb.isActive()) {
+        supabaseDb.setTopicCompleted(id, nextCompleted).catch((err: unknown) => {
+          commit((prev) => ({
+            ...prev,
+            topics: prev.topics.map((t) => (t.id === id ? { ...t, completed: !nextCompleted } : t)),
+          }));
+          setDbError(err instanceof Error ? err.message : 'Failed to save topic completion.');
+        });
+      }
       if (nextCompleted) {
         awardXp(`topic-complete:${id}`, 'topic_complete', 30, `Completed topic: ${target.title}`);
       }
@@ -761,6 +714,51 @@ export function LearnQuestStoreProvider({ children }: { children: ReactNode }) {
       let subjectCount = 0;
       let moduleCount = 0;
       let topicCount = 0;
+
+      for (const pSub of parsed) {
+        subjectCount++;
+        for (const pMod of pSub.modules) {
+          moduleCount++;
+          topicCount += pMod.topics.length;
+        }
+      }
+
+      if (supabaseDb.isActive()) {
+        setDbError(null);
+        (async () => {
+          for (const pSub of parsed) {
+            const remoteSub = await supabaseDb.createSubject({
+              title: pSub.title,
+              description: `Imported syllabus subject with ${pSub.modules.length} module(s).`,
+              category: 'Imported',
+              accentColor: '#005C55',
+            });
+            for (let mIdx = 0; mIdx < pSub.modules.length; mIdx++) {
+              const pMod = pSub.modules[mIdx];
+              const remoteMod = await supabaseDb.createModule(
+                remoteSub.id,
+                pMod.title,
+                Math.max(30, pMod.topics.length * 15),
+                mIdx,
+              );
+              for (let tIdx = 0; tIdx < pMod.topics.length; tIdx++) {
+                const pTop = pMod.topics[tIdx];
+                await supabaseDb.createTopic(
+                  remoteSub.id,
+                  remoteMod.id,
+                  pTop.title,
+                  pTop.subtopics.length ? pTop.subtopics.join(' · ') : '',
+                  tIdx,
+                );
+              }
+            }
+          }
+          await syncFromSupabase();
+        })().catch((err: unknown) => {
+          setDbError(err instanceof Error ? err.message : 'Failed to import syllabus into Supabase.');
+        });
+        return { subjects: subjectCount, modules: moduleCount, topics: topicCount };
+      }
 
       commit((prev) => {
         const nextSubjects = [...prev.subjects];
@@ -776,7 +774,6 @@ export function LearnQuestStoreProvider({ children }: { children: ReactNode }) {
             category: 'Imported',
             accentColor: '#005C55',
           });
-          subjectCount++;
 
           pSub.modules.forEach((pMod, mIdx) => {
             const mId = uid('mod');
@@ -787,7 +784,6 @@ export function LearnQuestStoreProvider({ children }: { children: ReactNode }) {
               estimatedMinutes: Math.max(30, pMod.topics.length * 15),
               order: mIdx,
             });
-            moduleCount++;
 
             pMod.topics.forEach((pTop, tIdx) => {
               nextTopics.push({
@@ -805,7 +801,6 @@ export function LearnQuestStoreProvider({ children }: { children: ReactNode }) {
                 completed: false,
                 order: tIdx,
               });
-              topicCount++;
             });
           });
         }
@@ -815,7 +810,7 @@ export function LearnQuestStoreProvider({ children }: { children: ReactNode }) {
 
       return { subjects: subjectCount, modules: moduleCount, topics: topicCount };
     },
-    [commit],
+    [commit, syncFromSupabase],
   );
 
   const addTopicImage = useCallback(
@@ -844,63 +839,105 @@ export function LearnQuestStoreProvider({ children }: { children: ReactNode }) {
 
   const addTopicYoutubeUrl = useCallback(
     (topicId: string, url: string) => {
+      const target = state.topics.find((t) => t.id === topicId);
+      if (!target || target.youtubeUrls.includes(url)) return;
+      const nextUrls = [...target.youtubeUrls, url];
       commit((prev) => ({
         ...prev,
-        topics: prev.topics.map((t) =>
-          t.id === topicId && !t.youtubeUrls.includes(url)
-            ? { ...t, youtubeUrls: [...t.youtubeUrls, url] }
-            : t,
-        ),
+        topics: prev.topics.map((t) => (t.id === topicId ? { ...t, youtubeUrls: nextUrls } : t)),
       }));
+      if (supabaseDb.isActive()) {
+        supabaseDb.updateTopic(topicId, { youtubeUrls: nextUrls }).catch((err: unknown) => {
+          setDbError(err instanceof Error ? err.message : 'Failed to save video URL.');
+        });
+      }
     },
-    [commit],
+    [commit, state.topics],
   );
 
   const removeTopicYoutubeUrl = useCallback(
     (topicId: string, url: string) => {
+      const target = state.topics.find((t) => t.id === topicId);
+      if (!target) return;
+      const nextUrls = target.youtubeUrls.filter((u) => u !== url);
       commit((prev) => ({
         ...prev,
-        topics: prev.topics.map((t) =>
-          t.id === topicId ? { ...t, youtubeUrls: t.youtubeUrls.filter((u) => u !== url) } : t,
-        ),
+        topics: prev.topics.map((t) => (t.id === topicId ? { ...t, youtubeUrls: nextUrls } : t)),
       }));
+      if (supabaseDb.isActive()) {
+        supabaseDb.updateTopic(topicId, { youtubeUrls: nextUrls }).catch((err: unknown) => {
+          setDbError(err instanceof Error ? err.message : 'Failed to remove video URL.');
+        });
+      }
     },
-    [commit],
+    [commit, state.topics],
   );
 
   const addMcqs = useCallback(
     (items: Omit<LqMcq, 'id'>[]) => {
-      let added = 0;
+      const existingHashes = new Set(state.mcqs.map((m) => normalizeQuestionHash(m.question)));
+      const uniqueItems: Omit<LqMcq, 'id'>[] = [];
       let skippedDuplicates = 0;
-      commit((prev) => {
-        const existingHashes = new Set(prev.mcqs.map((m) => normalizeQuestionHash(m.question)));
-        const nextMcqs = [...prev.mcqs];
-        for (const item of items) {
-          const hash = normalizeQuestionHash(item.question);
-          if (!hash || existingHashes.has(hash)) {
-            skippedDuplicates++;
-            continue;
-          }
-          existingHashes.add(hash);
-          nextMcqs.push({ ...item, id: uid('mcq') });
-          added++;
+
+      for (const item of items) {
+        const hash = normalizeQuestionHash(item.question);
+        if (!hash || existingHashes.has(hash)) {
+          skippedDuplicates++;
+          continue;
         }
-        return { ...prev, mcqs: nextMcqs };
-      });
-      return { added, skippedDuplicates };
+        existingHashes.add(hash);
+        uniqueItems.push(item);
+      }
+
+      if (supabaseDb.isActive()) {
+        setDbError(null);
+        Promise.all(uniqueItems.map((item) => supabaseDb.insertMcq(item)))
+          .then((inserted) => {
+            commit((prev) => ({ ...prev, mcqs: [...prev.mcqs, ...inserted] }));
+          })
+          .catch((err: unknown) => {
+            setDbError(err instanceof Error ? err.message : 'Failed to save MCQs to Supabase.');
+          });
+        return { added: uniqueItems.length, skippedDuplicates };
+      }
+
+      commit((prev) => ({
+        ...prev,
+        mcqs: [...prev.mcqs, ...uniqueItems.map((item) => ({ ...item, id: uid('mcq') }))],
+      }));
+      return { added: uniqueItems.length, skippedDuplicates };
     },
-    [commit],
+    [commit, state.mcqs],
   );
 
   const deleteMcq = useCallback(
     (id: string) => {
+      const prevMcqs = state.mcqs;
       commit((prev) => ({ ...prev, mcqs: prev.mcqs.filter((q) => q.id !== id) }));
+      if (supabaseDb.isActive()) {
+        supabaseDb.deleteMcq(id).catch((err: unknown) => {
+          commit((prev) => ({ ...prev, mcqs: prevMcqs }));
+          setDbError(err instanceof Error ? err.message : 'Failed to delete MCQ.');
+        });
+      }
     },
-    [commit],
+    [commit, state.mcqs],
   );
 
   const addFlashcards = useCallback(
     (items: { subjectId: string; topicId?: string; front: string; back: string }[]) => {
+      if (supabaseDb.isActive()) {
+        setDbError(null);
+        Promise.all(items.map((item) => supabaseDb.createFlashcard(item)))
+          .then((inserted) => {
+            commit((prev) => ({ ...prev, flashcards: [...inserted, ...prev.flashcards] }));
+          })
+          .catch((err: unknown) => {
+            setDbError(err instanceof Error ? err.message : 'Failed to save flashcards to Supabase.');
+          });
+        return items.length;
+      }
+
       const now = new Date().toISOString();
       const created: LqFlashcard[] = items.map((item) => ({
         id: uid('fc'),
@@ -974,9 +1011,16 @@ export function LearnQuestStoreProvider({ children }: { children: ReactNode }) {
 
   const deleteFlashcard = useCallback(
     (id: string) => {
+      const prevCards = state.flashcards;
       commit((prev) => ({ ...prev, flashcards: prev.flashcards.filter((c) => c.id !== id) }));
+      if (supabaseDb.isActive()) {
+        supabaseDb.deleteFlashcard(id).catch((err: unknown) => {
+          commit((prev) => ({ ...prev, flashcards: prevCards }));
+          setDbError(err instanceof Error ? err.message : 'Failed to delete flashcard.');
+        });
+      }
     },
-    [commit],
+    [commit, state.flashcards],
   );
 
   const startTest = useCallback(
@@ -994,17 +1038,43 @@ export function LearnQuestStoreProvider({ children }: { children: ReactNode }) {
         });
 
         const ordered = config.shuffleQuestions ? shuffle(filtered) : filtered;
-        pool = ordered.slice(0, Math.min(config.questionCount, ordered.length)).map((q) => ({
-          id: uid('snap'),
-          mcqId: q.id,
-          subjectId: q.subjectId,
-          moduleId: q.moduleId,
-          topicId: q.topicId,
-          question: q.question,
-          options: config.shuffleOptions ? shuffle(q.options) : q.options,
-          correctLabel: q.correctLabel,
-          explanation: q.explanation,
-        }));
+        const labels: ('A' | 'B' | 'C' | 'D')[] = ['A', 'B', 'C', 'D'];
+        pool = ordered.slice(0, Math.min(config.questionCount, ordered.length)).map((q) => {
+          if (!config.shuffleOptions) {
+            return {
+              id: uid('snap'),
+              mcqId: q.id,
+              subjectId: q.subjectId,
+              moduleId: q.moduleId,
+              topicId: q.topicId,
+              question: q.question,
+              options: q.options,
+              correctLabel: q.correctLabel,
+              explanation: q.explanation,
+            };
+          }
+          const tagged = q.options.map((opt) => ({
+            text: opt.text,
+            isCorrect: opt.label === q.correctLabel,
+          }));
+          const shuffledTagged = shuffle(tagged);
+          const remappedOptions = shuffledTagged.map((item, idx) => ({
+            label: labels[idx] ?? 'A',
+            text: item.text,
+          }));
+          const correctIndex = shuffledTagged.findIndex((item) => item.isCorrect);
+          return {
+            id: uid('snap'),
+            mcqId: q.id,
+            subjectId: q.subjectId,
+            moduleId: q.moduleId,
+            topicId: q.topicId,
+            question: q.question,
+            options: remappedOptions,
+            correctLabel: labels[correctIndex >= 0 ? correctIndex : 0] ?? 'A',
+            explanation: q.explanation,
+          };
+        });
       }
 
       if (pool.length === 0) return null;
@@ -1157,6 +1227,9 @@ export function LearnQuestStoreProvider({ children }: { children: ReactNode }) {
     <LearnQuestStoreContext.Provider
       value={{
         state,
+        dbError,
+        clearDbError: () => setDbError(null),
+        refreshFromDatabase: syncFromSupabase,
         aiUserUsedToday,
         aiUserRemainingToday,
         aiGlobalRemainingNeurons,

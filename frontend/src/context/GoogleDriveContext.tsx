@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { isGoogleDriveConfigured } from '@/lib/env';
+import { supabase } from '@/lib/supabase';
 import {
   connectGoogleDrive,
   deleteDriveFile,
@@ -8,6 +9,8 @@ import {
   fetchDriveAccountLabel,
   fetchDriveFileBlob,
   hasActiveDriveSession,
+  requestGoogleDriveAuthCode,
+  setInMemoryDriveToken,
   uploadImageToGoogleDrive,
   type DriveHierarchyTarget,
   type DriveUploadedFile,
@@ -49,6 +52,7 @@ interface GoogleDriveContextValue {
   configured: boolean;
   status: GoogleDriveStatus;
   accountLabel: string | null;
+  lastVerifiedAt: string | null;
   error: string | null;
   mediaRecords: MediaFileRecord[];
   mediaLoading: boolean;
@@ -74,6 +78,7 @@ export function GoogleDriveProvider({ children }: { children: ReactNode }) {
     hasActiveDriveSession() ? 'connected' : 'disconnected',
   );
   const [accountLabel, setAccountLabel] = useState<string | null>(null);
+  const [lastVerifiedAt, setLastVerifiedAt] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [mediaRecords, setMediaRecords] = useState<MediaFileRecord[]>([]);
   const [mediaLoading, setMediaLoading] = useState(false);
@@ -103,13 +108,84 @@ export function GoogleDriveProvider({ children }: { children: ReactNode }) {
     void refreshMedia();
   }, [refreshMedia]);
 
+  // Attempt silent persistent connection check via server-side `drive-oauth` Edge Function
+  useEffect(() => {
+    if (!supabase) return;
+    let active = true;
+
+    const trySilentRestore = async () => {
+      const { data: sessionData } = await supabase!.auth.getSession();
+      if (!sessionData.session) return;
+
+      try {
+        const { data, error: fnErr } = await supabase!.functions.invoke<{
+          connection_status?: string;
+          google_account_email?: string;
+          last_verified_at?: string;
+          access_token?: string;
+          expires_in?: number;
+        }>('drive-oauth', { body: { action: 'refresh' } });
+
+        if (!active || fnErr || !data) return;
+        if (data.connection_status === 'connected' && data.access_token) {
+          setInMemoryDriveToken(data.access_token, data.expires_in ?? 3600);
+          setAccountLabel(data.google_account_email ?? 'Connected Google Account');
+          setLastVerifiedAt(data.last_verified_at ?? new Date().toISOString());
+          setStatus('connected');
+        } else if (data.connection_status === 'reconnect_required') {
+          setStatus('expired');
+          setError('Google Drive authorization was revoked or expired. Please reconnect.');
+        }
+      } catch {
+        // Edge Function not deployed yet — stay cleanly disconnected without throwing errors
+      }
+    };
+
+    void trySilentRestore();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const connect = useCallback(async () => {
     setError(null);
     setStatus('connecting');
     try {
+      if (supabase) {
+        const { data: sessionData } = await supabase.auth.getSession();
+        if (sessionData.session) {
+          const code = await requestGoogleDriveAuthCode();
+          const { data, error: fnErr } = await supabase.functions.invoke<{
+            connection_status?: string;
+            google_account_email?: string;
+            last_verified_at?: string;
+            access_token?: string;
+            expires_in?: number;
+            error?: string;
+          }>('drive-oauth', {
+            body: {
+              action: 'exchange',
+              code,
+              redirect_uri: 'postmessage',
+            },
+          });
+
+          if (fnErr || !data?.access_token) {
+            throw new Error(data?.error || fnErr?.message || 'Failed to exchange Google authorization code.');
+          }
+
+          setInMemoryDriveToken(data.access_token, data.expires_in ?? 3600);
+          setAccountLabel(data.google_account_email ?? 'Connected Google Account');
+          setLastVerifiedAt(data.last_verified_at ?? new Date().toISOString());
+          setStatus('connected');
+          return;
+        }
+      }
+
       await connectGoogleDrive();
       const label = await fetchDriveAccountLabel().catch(() => 'Connected Google Account');
       setAccountLabel(label);
+      setLastVerifiedAt(new Date().toISOString());
       setStatus('connected');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to connect Google Drive.');
@@ -119,15 +195,26 @@ export function GoogleDriveProvider({ children }: { children: ReactNode }) {
 
   const disconnect = useCallback(async () => {
     setError(null);
+    if (supabase) {
+      await supabase.functions.invoke('drive-oauth', { body: { action: 'disconnect' } }).catch(() => {});
+    }
     await disconnectGoogleDrive();
     setAccountLabel(null);
+    setLastVerifiedAt(null);
     setStatus('disconnected');
   }, []);
 
   const uploadAndSaveMetadata = useCallback(
     async (input: UploadWithMetadataInput) => {
+      let uploaded: DriveUploadedFile | null = null;
       try {
-        const uploaded = await uploadImageToGoogleDrive(input.file, input.target, input.onProgress);
+        uploaded = await uploadImageToGoogleDrive(input.file, input.target, input.onProgress);
+      } catch (err) {
+        handleAuthError(err);
+        throw err;
+      }
+
+      try {
         const record = await mediaService.createMediaRecord({
           subjectId: input.subjectId ?? null,
           moduleId: input.moduleId ?? null,
@@ -142,11 +229,22 @@ export function GoogleDriveProvider({ children }: { children: ReactNode }) {
           height: input.height ?? null,
           category: input.category,
         });
-        setMediaRecords((prev) => [record, ...prev]);
+        setMediaRecords((prev) => [record, ...prev.filter((item) => item.id !== record.id)]);
         return { uploaded, record };
-      } catch (err) {
-        handleAuthError(err);
-        throw err;
+      } catch (dbErr) {
+        // Case 1 partial failure: Drive upload succeeded but DB insert failed.
+        // Attempt safe cleanup of the orphaned Drive file so no unlinked file remains.
+        try {
+          await deleteDriveFile(uploaded.driveFileId);
+        } catch {
+          // Cleanup failed silently — surface clear DB error below.
+        }
+        const message =
+          dbErr instanceof Error
+            ? dbErr.message
+            : 'Database metadata save failed after upload.';
+        setError(message);
+        throw new Error(`${message} (Attempted cleanup of uploaded Drive file.)`);
       }
     },
     [handleAuthError],
@@ -232,6 +330,7 @@ export function GoogleDriveProvider({ children }: { children: ReactNode }) {
         configured: isGoogleDriveConfigured,
         status,
         accountLabel,
+        lastVerifiedAt,
         error,
         mediaRecords,
         mediaLoading,

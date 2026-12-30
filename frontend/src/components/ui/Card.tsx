@@ -27,7 +27,7 @@ const paddingClasses = {
 
 export function Card({ variant = 'elevated', padding = 'md', className, children, ...props }: CardProps) {
   return (
-    <div className={cn('rounded-lg', variantClasses[variant], paddingClasses[padding], className)} {...props}>
+    <div className={cn('lq-card rounded-lg', variantClasses[variant], paddingClasses[padding], className)} {...props}>
       {children}
     </div>
   );

@@ -13,10 +13,11 @@ import {
 import { useEffect, useState, type ChangeEvent, type DragEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { PrivateDriveImage } from '@/components/common/PrivateDriveImage';
-import { Badge, Button, Card, Input, ProgressBar } from '@/components/ui';
+import { Badge, Button, Card, EmptyState, Input, ProgressBar } from '@/components/ui';
 import { useGoogleDrive } from '@/context/GoogleDriveContext';
 import { useLearnQuestStore } from '@/context/LearnQuestStore';
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
+import { cn } from '@/lib/cn';
 import {
   compressImageForDrive,
   formatBytes,
@@ -28,6 +29,8 @@ import {
   type ParsedFlashcardDraft,
   type ParsedMcqDraft,
 } from '@/lib/parsers';
+
+type CmsTab = 'notes' | 'videos' | 'practice' | 'mcqs' | 'flashcards' | 'info';
 
 interface PendingImageUpload extends CompressedImageResult {
   id: string;
@@ -45,13 +48,18 @@ export function ContentManagementPage() {
     addTopicYoutubeUrl,
     removeTopicYoutubeUrl,
     addMcqs,
+    deleteMcq,
     addFlashcards,
+    deleteFlashcard,
     playUiSound,
   } = useLearnQuestStore();
   const drive = useGoogleDrive();
 
-  const [selectedTopicId, setSelectedTopicId] = useState(state.topics[0]?.id ?? '');
-  const topic = state.topics.find((t) => t.id === selectedTopicId) ?? state.topics[0];
+  // Mandatory 3-level hierarchy selection (Subject -> Module -> Topic)
+  const [selectedSubjectId, setSelectedSubjectId] = useState('');
+  const [selectedModuleId, setSelectedModuleId] = useState('');
+  const [selectedTopicId, setSelectedTopicId] = useState('');
+  const [activeTab, setActiveTab] = useState<CmsTab>('notes');
 
   const [preservePng, setPreservePng] = useState(true);
   const [pendingImages, setPendingImages] = useState<PendingImageUpload[]>([]);
@@ -67,7 +75,6 @@ export function ContentManagementPage() {
   const [fcPreview, setFcPreview] = useState<ParsedFlashcardDraft[] | null>(null);
   const [fcStatus, setFcStatus] = useState<string | null>(null);
 
-  // Clean up object URLs on unmount
   useEffect(() => {
     return () => {
       pendingImages.forEach((item) => URL.revokeObjectURL(item.previewUrl));
@@ -75,6 +82,15 @@ export function ContentManagementPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const modulesForSubject = state.modules
+    .filter((m) => m.subjectId === selectedSubjectId)
+    .sort((a, b) => a.order - b.order);
+
+  const topicsForModule = state.topics
+    .filter((t) => t.moduleId === selectedModuleId)
+    .sort((a, b) => a.order - b.order);
+
+  const topic = topicsForModule.find((t) => t.id === selectedTopicId) ?? null;
   const isDriveConnected = drive.status === 'connected';
 
   const queueFilesForPreview = async (files: File[], kind: 'note_image' | 'practice_image') => {
@@ -115,8 +131,7 @@ export function ContentManagementPage() {
 
   const handleDrop = (event: DragEvent<HTMLDivElement>, kind: 'note_image' | 'practice_image') => {
     event.preventDefault();
-    const files = Array.from(event.dataTransfer.files);
-    void queueFilesForPreview(files, kind);
+    void queueFilesForPreview(Array.from(event.dataTransfer.files), kind);
   };
 
   const removePending = (id: string) => {
@@ -268,443 +283,500 @@ export function ContentManagementPage() {
     setFcRaw('');
   };
 
-  if (!topic) {
-    return (
-      <Card>
-        <p className="font-body text-body-md text-on-surface-variant">
-          Create a subject, module, and topic first to manage study content.
-        </p>
-      </Card>
-    );
-  }
+  const topicNoteRecords = topic
+    ? drive.mediaRecords.filter((r) => r.topicId === topic.id && r.category === 'note_image')
+    : [];
+  const topicPracticeRecords = topic
+    ? drive.mediaRecords.filter((r) => r.topicId === topic.id && r.category === 'practice_image')
+    : [];
+  const topicMcqs = topic ? state.mcqs.filter((q) => q.topicId === topic.id) : [];
+  const topicFlashcards = topic ? state.flashcards.filter((f) => f.topicId === topic.id) : [];
 
-  const topicNoteRecords = drive.mediaRecords.filter(
-    (r) => r.topicId === topic.id && r.category === 'note_image',
-  );
-  const topicPracticeRecords = drive.mediaRecords.filter(
-    (r) => r.topicId === topic.id && r.category === 'practice_image',
-  );
+  const tabs: { id: CmsTab; label: string }[] = [
+    { id: 'notes', label: `Notes Images (${topicNoteRecords.length})` },
+    { id: 'videos', label: `Video Tutorial (${topic?.youtubeUrls.length ?? 0})` },
+    { id: 'practice', label: `Practice Images (${topicPracticeRecords.length})` },
+    { id: 'mcqs', label: `MCQ Questions (${topicMcqs.length})` },
+    { id: 'flashcards', label: `Flashcards (${topicFlashcards.length})` },
+    { id: 'info', label: 'Topic Information' },
+  ];
 
   return (
     <div className="space-y-gutter-lg max-w-5xl">
-      <div className="flex flex-wrap items-end justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="font-display text-headline-md text-on-surface">Content Management Studio</h2>
           <p className="font-body text-body-md text-on-surface-variant">
-            Images are compressed in your browser and stored privately inside your own Google Drive.
-            MCQs and flashcards are stored in Supabase PostgreSQL.
+            Select Subject → Module → Topic to manage notes, videos, practice material, MCQs, and flashcards.
           </p>
         </div>
-        <div className="w-full sm:w-80">
-          <label htmlFor="cms-topic" className="block font-label text-label-md text-on-surface mb-1">
-            Active topic
-          </label>
-          <select
-            id="cms-topic"
-            value={topic.id}
-            onChange={(e) => setSelectedTopicId(e.target.value)}
-            className="w-full h-11 rounded-DEFAULT border border-outline-variant bg-surface-container-low px-3 font-body text-body-md text-on-surface"
-          >
-            {state.topics.map((t) => {
-              const sub = state.subjects.find((s) => s.id === t.subjectId);
-              return (
+        <Link to="/syllabus-import">
+          <Button variant="secondary" size="sm">
+            Bulk syllabus import
+          </Button>
+        </Link>
+      </div>
+
+      {/* Mandatory 3-Level Hierarchy Selector */}
+      <Card className="space-y-4">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="space-y-1.5">
+            <label htmlFor="cms-subject" className="font-label text-label-md text-on-surface">
+              Step 1: Subject
+            </label>
+            <select
+              id="cms-subject"
+              value={selectedSubjectId}
+              onChange={(e) => {
+                setSelectedSubjectId(e.target.value);
+                setSelectedModuleId('');
+                setSelectedTopicId('');
+              }}
+              className="w-full h-11 rounded-DEFAULT border border-outline-variant bg-surface-container-low px-3 font-body text-body-md text-on-surface"
+            >
+              <option value="">Select subject...</option>
+              {state.subjects.map((sub) => (
+                <option key={sub.id} value={sub.id}>
+                  {sub.title}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="cms-module" className="font-label text-label-md text-on-surface">
+              Step 2: Module
+            </label>
+            <select
+              id="cms-module"
+              value={selectedModuleId}
+              disabled={!selectedSubjectId}
+              onChange={(e) => {
+                setSelectedModuleId(e.target.value);
+                setSelectedTopicId('');
+              }}
+              className="w-full h-11 rounded-DEFAULT border border-outline-variant bg-surface-container-low px-3 font-body text-body-md text-on-surface disabled:opacity-50"
+            >
+              <option value="">{selectedSubjectId ? 'Select module...' : 'Select subject first'}</option>
+              {modulesForSubject.map((mod) => (
+                <option key={mod.id} value={mod.id}>
+                  {mod.title}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="cms-topic" className="font-label text-label-md text-on-surface">
+              Step 3: Topic
+            </label>
+            <select
+              id="cms-topic"
+              value={selectedTopicId}
+              disabled={!selectedModuleId}
+              onChange={(e) => setSelectedTopicId(e.target.value)}
+              className="w-full h-11 rounded-DEFAULT border border-outline-variant bg-surface-container-low px-3 font-body text-body-md text-on-surface disabled:opacity-50"
+            >
+              <option value="">{selectedModuleId ? 'Select topic...' : 'Select module first'}</option>
+              {topicsForModule.map((t) => (
                 <option key={t.id} value={t.id}>
-                  {sub ? `${sub.title} — ` : ''}
                   {t.title}
                 </option>
-              );
-            })}
-          </select>
-        </div>
-      </div>
-
-      {/* Google Drive Connection Gate */}
-      <Card variant="tonal" className="flex flex-wrap items-center justify-between gap-3 py-3.5">
-        <div className="flex items-center gap-2.5">
-          <HardDrive className={`h-4 w-4 shrink-0 ${isDriveConnected ? 'text-success' : 'text-warning'}`} />
-          <p className="font-body text-label-md text-on-surface">
-            {isDriveConnected
-              ? `Google Drive connected (${drive.accountLabel ?? 'Active'}). Private folder: LearnQuest / Subject / Module / Topic.`
-              : 'Google Drive is disconnected — uploads are blocked. Connect your Google account to upload private images.'}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Link to="/storage">
-            <Button size="sm" variant="ghost">
-              Storage page
-            </Button>
-          </Link>
-          {isDriveConnected ? (
-            <Button size="sm" variant="secondary" onClick={() => void drive.disconnect()}>
-              Disconnect
-            </Button>
-          ) : (
-            <Button
-              size="sm"
-              onClick={() => void drive.connect()}
-              disabled={!drive.configured || drive.status === 'connecting'}
-            >
-              {drive.status === 'connecting' ? 'Connecting...' : 'Connect Google Drive'}
-            </Button>
-          )}
+              ))}
+            </select>
+          </div>
         </div>
       </Card>
 
-      {driveMessage ? <p className="font-mono text-label-md text-primary">{driveMessage}</p> : null}
-
-      {/* Compression Preview Queue */}
-      {pendingImages.length > 0 ? (
-        <Card className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="font-display text-title-lg text-on-surface">
-                Ready to Upload ({pendingImages.length})
-              </h3>
-              <p className="font-body text-label-md text-on-surface-variant">
-                Compressed in-browser (max 2400px, quality 0.88). Preview before uploading to Google Drive.
+      {!topic ? (
+        <EmptyState
+          icon={<HardDrive className="h-6 w-6" />}
+          title={
+            state.subjects.length === 0
+              ? 'No subjects created yet'
+              : 'Select Subject → Module → Topic'
+          }
+          description={
+            state.subjects.length === 0
+              ? 'Create your first subject or import your syllabus before adding study content.'
+              : 'Choose all three levels above to unlock notes, video tutorials, practice images, MCQs, and flashcards.'
+          }
+          action={
+            state.subjects.length === 0 ? (
+              <Link to="/subjects">
+                <Button>Create subject</Button>
+              </Link>
+            ) : undefined
+          }
+        />
+      ) : (
+        <>
+          {/* Google Drive Connection Gate */}
+          <Card variant="tonal" className="flex flex-wrap items-center justify-between gap-3 py-3.5">
+            <div className="flex items-center gap-2.5">
+              <HardDrive className={`h-4 w-4 shrink-0 ${isDriveConnected ? 'text-success' : 'text-warning'}`} />
+              <p className="font-body text-label-md text-on-surface">
+                {isDriveConnected
+                  ? `Google Drive connected (${drive.accountLabel ?? 'Active'}). Private folder: LearnQuest / Subject / Module / Topic.`
+                  : 'Google Drive is disconnected — image uploads are blocked until you connect.'}
               </p>
             </div>
-            <Button
-              onClick={() => void handleUploadAllPending()}
-              disabled={!isDriveConnected}
-              leftIcon={<Upload className="h-4 w-4" />}
-            >
-              {isDriveConnected ? 'Upload all to Drive' : 'Connect Drive to upload'}
-            </Button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {pendingImages.map((item) => (
-              <div
-                key={item.id}
-                className="rounded-md border border-outline-variant bg-surface-container-low overflow-hidden"
-              >
-                <div className="relative">
-                  <img src={item.previewUrl} alt={item.file.name} className="h-32 w-full object-cover" />
-                  <button
-                    type="button"
-                    onClick={() => removePending(item.id)}
-                    className="absolute top-1.5 right-1.5 h-6 w-6 rounded-full bg-surface/90 text-on-surface flex items-center justify-center"
-                    aria-label="Remove preview"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-                <div className="p-3 space-y-1.5">
-                  <p className="font-label text-label-md text-on-surface truncate">{item.file.name}</p>
-                  <p className="font-mono text-[11px] text-on-surface-variant">
-                    {formatBytes(item.originalSize)} →{' '}
-                    <strong className="text-primary">{formatBytes(item.compressedSize)}</strong> ·{' '}
-                    {item.width}×{item.height}
-                  </p>
-                  {item.status === 'uploading' ? <ProgressBar value={item.progress} size="sm" /> : null}
-                  {item.error ? <p className="text-[11px] text-error">{item.error}</p> : null}
-                </div>
-              </div>
-            ))}
-          </div>
-        </Card>
-      ) : null}
-
-      {/* Notes & Practice Text + Images */}
-      <div className="flex items-center justify-end">
-        <label className="inline-flex items-center gap-2 font-body text-label-md text-on-surface-variant">
-          <input
-            type="checkbox"
-            checked={preservePng}
-            onChange={(e) => setPreservePng(e.target.checked)}
-          />
-          Preserve PNG for diagrams, screenshots &amp; text-heavy images
-        </label>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-gutter-lg">
-        <Card
-          className="space-y-4"
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={(e) => handleDrop(e, 'note_image')}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="font-display text-title-lg text-on-surface">Notes Text &amp; Images</h3>
-            <label className="inline-flex items-center gap-1.5 cursor-pointer rounded-DEFAULT border border-outline-variant bg-surface-container-low px-3 py-1.5 font-label text-label-md text-primary hover:border-primary">
-              <ImagePlus className="h-4 w-4" />
-              {compressing ? 'Compressing...' : 'Add images'}
-              <input
-                type="file"
-                accept="image/*"
-                multiple
-                onChange={(e) => handleImageSelect(e, 'note_image')}
-                className="hidden"
-              />
-            </label>
-          </div>
-          <textarea
-            rows={5}
-            value={topic.notesText}
-            onChange={(e) => updateTopic(topic.id, { notesText: e.target.value })}
-            placeholder="Write topic notes..."
-            className="w-full rounded-DEFAULT border border-outline-variant bg-surface-container-low p-3 font-body text-body-md text-on-surface"
-          />
-          <p className="font-body text-[12px] text-on-surface-variant">
-            Drag &amp; drop images here to compress and preview before uploading to Drive.
-          </p>
-          {topicNoteRecords.length > 0 ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {topicNoteRecords.map((rec) => (
-                <div key={rec.id} className="relative rounded-sm overflow-hidden border border-outline-variant">
-                  <PrivateDriveImage
-                    driveFileId={rec.driveFileId}
-                    alt={rec.originalFilename}
-                    className="h-24 w-full object-cover"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void drive.deleteMedia(rec)}
-                    className="absolute top-1 right-1 h-6 w-6 rounded-full bg-surface/90 text-error flex items-center justify-center"
-                    aria-label="Delete image"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          ) : null}
-        </Card>
-
-        <Card
-          className="space-y-4"
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={(e) => handleDrop(e, 'practice_image')}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="font-display text-title-lg text-on-surface">Practice Material &amp; Images</h3>
-            <label className="inline-flex items-center gap-1.5 cursor-pointer rounded-DEFAULT border border-outline-variant bg-surface-container-low px-3 py-1.5 font-label text-label-md text-primary hover:border-primary">
-              <ImagePlus className="h-4 w-4" />
-              {compressing ? 'Compressing...' : 'Add images'}
-              <input
-                type="file"
-                accept="image/*"
-                multiple
-                onChange={(e) => handleImageSelect(e, 'practice_image')}
-                className="hidden"
-              />
-            </label>
-          </div>
-          <textarea
-            rows={5}
-            value={topic.practiceText}
-            onChange={(e) => updateTopic(topic.id, { practiceText: e.target.value })}
-            placeholder="Write practice exercises..."
-            className="w-full rounded-DEFAULT border border-outline-variant bg-surface-container-low p-3 font-body text-body-md text-on-surface"
-          />
-          <p className="font-body text-[12px] text-on-surface-variant">
-            Drag &amp; drop practice images here to compress and preview before uploading to Drive.
-          </p>
-          {topicPracticeRecords.length > 0 ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {topicPracticeRecords.map((rec) => (
-                <div key={rec.id} className="relative rounded-sm overflow-hidden border border-outline-variant">
-                  <PrivateDriveImage
-                    driveFileId={rec.driveFileId}
-                    alt={rec.originalFilename}
-                    className="h-24 w-full object-cover"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void drive.deleteMedia(rec)}
-                    className="absolute top-1 right-1 h-6 w-6 rounded-full bg-surface/90 text-error flex items-center justify-center"
-                    aria-label="Delete image"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          ) : null}
-        </Card>
-      </div>
-
-      {/* YouTube Videos */}
-      <Card className="space-y-4">
-        <div className="flex items-center gap-2">
-          <Youtube className="h-5 w-5 text-error" />
-          <h3 className="font-display text-title-lg text-on-surface">YouTube Video Tutorials</h3>
-        </div>
-        <div className="flex flex-col sm:flex-row gap-3 items-end">
-          <Input
-            label="YouTube URL"
-            placeholder="https://www.youtube.com/watch?v=..."
-            value={ytInput}
-            onChange={(e) => setYtInput(e.target.value)}
-          />
-          <Button
-            variant="secondary"
-            leftIcon={<Plus className="h-4 w-4" />}
-            onClick={() => {
-              if (!ytInput.trim()) return;
-              addTopicYoutubeUrl(topic.id, ytInput.trim());
-              setYtInput('');
-            }}
-          >
-            Add video
-          </Button>
-        </div>
-        {topic.youtubeUrls.length > 0 ? (
-          <ul className="space-y-2">
-            {topic.youtubeUrls.map((url) => (
-              <li
-                key={url}
-                className="flex items-center justify-between gap-2 rounded-sm bg-surface-container-low border border-outline-variant px-3 py-2"
-              >
-                <span className="font-mono text-label-md text-on-surface truncate">{url}</span>
-                <Button size="icon" variant="ghost" onClick={() => removeTopicYoutubeUrl(topic.id, url)}>
-                  <Trash2 className="h-4 w-4 text-error" />
+            <div className="flex items-center gap-2">
+              <Link to="/storage">
+                <Button size="sm" variant="ghost">Storage</Button>
+              </Link>
+              {isDriveConnected ? (
+                <Button size="sm" variant="secondary" onClick={() => void drive.disconnect()}>
+                  Disconnect
                 </Button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </Card>
-
-      {/* MCQ Importer */}
-      <Card className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="font-display text-title-lg text-on-surface">MCQ Import (TXT / CSV / JSON)</h3>
-            <p className="font-body text-label-md text-on-surface-variant">
-              Saved in Supabase PostgreSQL. Detects duplicates, missing options, and invalid answers.
-            </p>
-          </div>
-          <label className="inline-flex items-center gap-1.5 cursor-pointer rounded-DEFAULT border border-outline-variant bg-surface-container-low px-3 py-1.5 font-label text-label-md text-primary hover:border-primary">
-            <FileUp className="h-4 w-4" />
-            Upload file
-            <input
-              type="file"
-              accept=".txt,.csv,.json"
-              onChange={(e) => handleFileTextRead(e, setMcqRaw)}
-              className="hidden"
-            />
-          </label>
-        </div>
-        <textarea
-          rows={6}
-          value={mcqRaw}
-          onChange={(e) => setMcqRaw(e.target.value)}
-          placeholder={`Q: What is the default quorum in a 3-node Raft cluster?\nA) 1\nB) 2\nC) 3\nD) 4\nAnswer: B\nExplanation: Majority of 3 is 2.`}
-          className="w-full rounded-DEFAULT border border-outline-variant bg-surface-container-low p-3 font-mono text-[13px] text-on-surface"
-        />
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          {mcqStatus ? (
-            <span className="font-label text-label-md text-success flex items-center gap-1.5">
-              <CheckCircle2 className="h-4 w-4" /> {mcqStatus}
-            </span>
-          ) : (
-            <span />
-          )}
-          <Button variant="secondary" onClick={handleParseMcqs} disabled={!mcqRaw.trim()}>
-            Parse &amp; validate MCQs
-          </Button>
-        </div>
-
-        {mcqPreview ? (
-          <div className="space-y-3 pt-3 border-t border-outline-variant/60">
-            {mcqPreview.map((q) => (
-              <div
-                key={q.id}
-                className="rounded-md bg-surface-container-low border border-outline-variant p-3.5 space-y-1.5"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <p className="font-label text-label-lg text-on-surface">
-                    {q.question || '(Empty question)'}
-                  </p>
-                  {q.issues.length > 0 ? (
-                    <Badge variant="warning">
-                      <AlertTriangle className="h-3.5 w-3.5" /> {q.issues.length} issue(s)
-                    </Badge>
-                  ) : (
-                    <Badge variant="success">Valid · Ans: {q.correctLabel}</Badge>
-                  )}
-                </div>
-                {q.issues.length > 0 ? (
-                  <p className="font-body text-label-md text-warning">{q.issues.join(' · ')}</p>
-                ) : null}
-              </div>
-            ))}
-            <div className="flex justify-end gap-2">
-              <Button variant="secondary" onClick={() => setMcqPreview(null)}>
-                Cancel
-              </Button>
-              <Button onClick={handleSaveMcqs}>Save valid MCQs to topic</Button>
+              ) : (
+                <Button
+                  size="sm"
+                  onClick={() => void drive.connect()}
+                  disabled={!drive.configured || drive.status === 'connecting'}
+                >
+                  {drive.status === 'connecting' ? 'Connecting...' : 'Connect Drive'}
+                </Button>
+              )}
             </div>
-          </div>
-        ) : null}
-      </Card>
+          </Card>
 
-      {/* Flashcard Importer */}
-      <Card className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="font-display text-title-lg text-on-surface">Flashcard Import (TXT / CSV / JSON)</h3>
-            <p className="font-body text-label-md text-on-surface-variant">
-              Saved in Supabase PostgreSQL. Supports Front::Back, Question | Answer, Q:/A:, CSV, or JSON.
-            </p>
-          </div>
-          <label className="inline-flex items-center gap-1.5 cursor-pointer rounded-DEFAULT border border-outline-variant bg-surface-container-low px-3 py-1.5 font-label text-label-md text-primary hover:border-primary">
-            <FileUp className="h-4 w-4" />
-            Upload file
-            <input
-              type="file"
-              accept=".txt,.csv,.json"
-              onChange={(e) => handleFileTextRead(e, setFcRaw)}
-              className="hidden"
-            />
-          </label>
-        </div>
-        <textarea
-          rows={4}
-          value={fcRaw}
-          onChange={(e) => setFcRaw(e.target.value)}
-          placeholder="What is AppendEntries? :: The RPC used by Raft leaders for heartbeats and log replication."
-          className="w-full rounded-DEFAULT border border-outline-variant bg-surface-container-low p-3 font-mono text-[13px] text-on-surface"
-        />
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          {fcStatus ? (
-            <span className="font-label text-label-md text-success flex items-center gap-1.5">
-              <CheckCircle2 className="h-4 w-4" /> {fcStatus}
-            </span>
-          ) : (
-            <span />
-          )}
-          <Button variant="secondary" onClick={handleParseFlashcards} disabled={!fcRaw.trim()}>
-            Parse &amp; preview cards
-          </Button>
-        </div>
+          {driveMessage ? <p className="font-mono text-label-md text-primary">{driveMessage}</p> : null}
 
-        {fcPreview ? (
-          <div className="space-y-3 pt-3 border-t border-outline-variant/60">
-            {fcPreview.map((card) => (
-              <div
-                key={card.id}
-                className="rounded-md bg-surface-container-low border border-outline-variant p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+          {/* Tabs */}
+          <div className="flex flex-wrap gap-2 border-b border-outline-variant pb-3">
+            {tabs.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={cn(
+                  'px-3.5 py-2 rounded-full font-label text-label-md transition-colors',
+                  activeTab === tab.id
+                    ? 'bg-primary text-on-primary'
+                    : 'bg-surface-container-low text-on-surface-variant hover:text-on-surface',
+                )}
               >
-                <div className="min-w-0">
-                  <p className="font-label text-label-lg text-on-surface">{card.front}</p>
-                  <p className="font-body text-body-md text-on-surface-variant">{card.back}</p>
-                </div>
-                <Badge variant={card.issues.length > 0 ? 'warning' : 'success'}>
-                  {card.issues.length > 0 ? 'Needs fix' : 'Ready'}
-                </Badge>
-              </div>
+                {tab.label}
+              </button>
             ))}
-            <div className="flex justify-end gap-2">
-              <Button variant="secondary" onClick={() => setFcPreview(null)}>
-                Cancel
-              </Button>
-              <Button onClick={handleSaveFlashcards}>Save flashcards to topic</Button>
-            </div>
           </div>
-        ) : null}
-      </Card>
+
+          {/* Pending Compression Preview Queue */}
+          {pendingImages.length > 0 ? (
+            <Card className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h3 className="font-display text-title-md text-on-surface">
+                  Pending Upload Queue ({pendingImages.length})
+                </h3>
+                <Button
+                  size="sm"
+                  onClick={() => void handleUploadAllPending()}
+                  disabled={!isDriveConnected}
+                  leftIcon={<Upload className="h-4 w-4" />}
+                >
+                  {isDriveConnected ? 'Upload all to Drive' : 'Connect Drive to upload'}
+                </Button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {pendingImages.map((item) => (
+                  <div key={item.id} className="rounded-md border border-outline-variant bg-surface-container-low overflow-hidden">
+                    <div className="relative">
+                      <img src={item.previewUrl} alt={item.file.name} className="h-28 w-full object-cover" />
+                      <button
+                        type="button"
+                        onClick={() => removePending(item.id)}
+                        className="absolute top-1.5 right-1.5 h-6 w-6 rounded-full bg-surface/90 text-on-surface flex items-center justify-center"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="p-2.5 space-y-1">
+                      <p className="font-label text-[12px] truncate">{item.file.name}</p>
+                      <p className="font-mono text-[11px] text-on-surface-variant">
+                        {formatBytes(item.originalSize)} → <strong className="text-primary">{formatBytes(item.compressedSize)}</strong>
+                      </p>
+                      {item.status === 'uploading' ? <ProgressBar value={item.progress} size="sm" /> : null}
+                      {item.error ? <p className="text-[11px] text-error">{item.error}</p> : null}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          ) : null}
+
+          {/* TAB 1: Notes Images */}
+          {activeTab === 'notes' ? (
+            <Card
+              className="space-y-4"
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => handleDrop(e, 'note_image')}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label className="inline-flex items-center gap-2 font-body text-label-md text-on-surface-variant">
+                  <input type="checkbox" checked={preservePng} onChange={(e) => setPreservePng(e.target.checked)} />
+                  Preserve PNG for diagrams &amp; text-heavy images
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer rounded-DEFAULT border border-outline-variant bg-surface-container-low px-3 py-1.5 font-label text-label-md text-primary hover:border-primary">
+                  <ImagePlus className="h-4 w-4" />
+                  {compressing ? 'Compressing...' : 'Add notes images'}
+                  <input type="file" accept="image/*" multiple onChange={(e) => handleImageSelect(e, 'note_image')} className="hidden" />
+                </label>
+              </div>
+              <textarea
+                rows={5}
+                value={topic.notesText}
+                onChange={(e) => updateTopic(topic.id, { notesText: e.target.value })}
+                placeholder="Write topic notes..."
+                className="w-full rounded-DEFAULT border border-outline-variant bg-surface-container-low p-3 font-body text-body-md text-on-surface"
+              />
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {topicNoteRecords.map((rec) => (
+                  <div key={rec.id} className="relative rounded-sm overflow-hidden border border-outline-variant">
+                    <PrivateDriveImage driveFileId={rec.driveFileId} alt={rec.originalFilename} className="h-32 w-full object-cover" />
+                    <button
+                      type="button"
+                      onClick={() => void drive.deleteMedia(rec)}
+                      className="absolute top-1.5 right-1.5 h-6 w-6 rounded-full bg-surface/90 text-error flex items-center justify-center"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          ) : null}
+
+          {/* TAB 2: Video Tutorial */}
+          {activeTab === 'videos' ? (
+            <Card className="space-y-4">
+              <div className="flex items-center gap-2">
+                <Youtube className="h-5 w-5 text-error" />
+                <h3 className="font-display text-title-lg text-on-surface">YouTube Video Tutorials</h3>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-3 items-end">
+                <Input label="YouTube URL" placeholder="https://www.youtube.com/watch?v=..." value={ytInput} onChange={(e) => setYtInput(e.target.value)} />
+                <Button
+                  variant="secondary"
+                  leftIcon={<Plus className="h-4 w-4" />}
+                  onClick={() => {
+                    if (!ytInput.trim()) return;
+                    addTopicYoutubeUrl(topic.id, ytInput.trim());
+                    setYtInput('');
+                  }}
+                >
+                  Add video
+                </Button>
+              </div>
+              {topic.youtubeUrls.length > 0 ? (
+                <ul className="space-y-2">
+                  {topic.youtubeUrls.map((url) => (
+                    <li key={url} className="flex items-center justify-between gap-2 rounded-sm bg-surface-container-low border border-outline-variant px-3 py-2">
+                      <span className="font-mono text-label-md text-on-surface truncate">{url}</span>
+                      <Button size="icon" variant="ghost" onClick={() => removeTopicYoutubeUrl(topic.id, url)}>
+                        <Trash2 className="h-4 w-4 text-error" />
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </Card>
+          ) : null}
+
+          {/* TAB 3: Practice Images */}
+          {activeTab === 'practice' ? (
+            <Card
+              className="space-y-4"
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => handleDrop(e, 'practice_image')}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h3 className="font-display text-title-lg text-on-surface">Practice Material &amp; Images</h3>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer rounded-DEFAULT border border-outline-variant bg-surface-container-low px-3 py-1.5 font-label text-label-md text-primary hover:border-primary">
+                  <ImagePlus className="h-4 w-4" />
+                  {compressing ? 'Compressing...' : 'Add practice images'}
+                  <input type="file" accept="image/*" multiple onChange={(e) => handleImageSelect(e, 'practice_image')} className="hidden" />
+                </label>
+              </div>
+              <textarea
+                rows={5}
+                value={topic.practiceText}
+                onChange={(e) => updateTopic(topic.id, { practiceText: e.target.value })}
+                placeholder="Write practice exercises..."
+                className="w-full rounded-DEFAULT border border-outline-variant bg-surface-container-low p-3 font-body text-body-md text-on-surface"
+              />
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {topicPracticeRecords.map((rec) => (
+                  <div key={rec.id} className="relative rounded-sm overflow-hidden border border-outline-variant">
+                    <PrivateDriveImage driveFileId={rec.driveFileId} alt={rec.originalFilename} className="h-32 w-full object-cover" />
+                    <button
+                      type="button"
+                      onClick={() => void drive.deleteMedia(rec)}
+                      className="absolute top-1.5 right-1.5 h-6 w-6 rounded-full bg-surface/90 text-error flex items-center justify-center"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          ) : null}
+
+          {/* TAB 4: MCQ Questions */}
+          {activeTab === 'mcqs' ? (
+            <Card className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h3 className="font-display text-title-lg text-on-surface">MCQ Import (TXT / CSV / JSON)</h3>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer rounded-DEFAULT border border-outline-variant bg-surface-container-low px-3 py-1.5 font-label text-label-md text-primary hover:border-primary">
+                  <FileUp className="h-4 w-4" />
+                  Upload file
+                  <input type="file" accept=".txt,.csv,.json" onChange={(e) => handleFileTextRead(e, setMcqRaw)} className="hidden" />
+                </label>
+              </div>
+              <textarea
+                rows={6}
+                value={mcqRaw}
+                onChange={(e) => setMcqRaw(e.target.value)}
+                placeholder={`Q: Sample question?\nA) Option 1\nB) Option 2\nC) Option 3\nD) Option 4\nAnswer: B\nExplanation: Why B is right.`}
+                className="w-full rounded-DEFAULT border border-outline-variant bg-surface-container-low p-3 font-mono text-[13px] text-on-surface"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                {mcqStatus ? (
+                  <span className="font-label text-label-md text-success flex items-center gap-1.5">
+                    <CheckCircle2 className="h-4 w-4" /> {mcqStatus}
+                  </span>
+                ) : (
+                  <span />
+                )}
+                <Button variant="secondary" onClick={handleParseMcqs} disabled={!mcqRaw.trim()}>
+                  Parse &amp; validate MCQs
+                </Button>
+              </div>
+
+              {mcqPreview ? (
+                <div className="space-y-2.5 pt-3 border-t border-outline-variant/60">
+                  {mcqPreview.map((q) => (
+                    <div key={q.id} className="rounded-md bg-surface-container-low border border-outline-variant p-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="font-label text-label-md text-on-surface">{q.question || '(Empty)'}</p>
+                        {q.issues.length > 0 ? (
+                          <Badge variant="warning"><AlertTriangle className="h-3.5 w-3.5" /> {q.issues.length} issue(s)</Badge>
+                        ) : (
+                          <Badge variant="success">Valid · Ans: {q.correctLabel}</Badge>
+                        )}
+                      </div>
+                      {q.issues.length > 0 ? <p className="font-body text-[12px] text-warning mt-1">{q.issues.join(' · ')}</p> : null}
+                    </div>
+                  ))}
+                  <div className="flex justify-end gap-2">
+                    <Button variant="secondary" onClick={() => setMcqPreview(null)}>Cancel</Button>
+                    <Button onClick={handleSaveMcqs}>Save valid MCQs</Button>
+                  </div>
+                </div>
+              ) : null}
+
+              {topicMcqs.length > 0 ? (
+                <div className="space-y-2 pt-3 border-t border-outline-variant/60">
+                  <p className="font-label text-label-md text-on-surface-variant">Saved MCQs ({topicMcqs.length})</p>
+                  {topicMcqs.map((q) => (
+                    <div key={q.id} className="flex items-center justify-between gap-2 rounded-sm border border-outline-variant bg-surface-container-low px-3 py-2">
+                      <span className="font-body text-body-md text-on-surface truncate">{q.question}</span>
+                      <Button size="icon" variant="ghost" onClick={() => deleteMcq(q.id)}>
+                        <Trash2 className="h-4 w-4 text-error" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </Card>
+          ) : null}
+
+          {/* TAB 5: Flashcards */}
+          {activeTab === 'flashcards' ? (
+            <Card className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h3 className="font-display text-title-lg text-on-surface">Flashcard Import (TXT / CSV / JSON)</h3>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer rounded-DEFAULT border border-outline-variant bg-surface-container-low px-3 py-1.5 font-label text-label-md text-primary hover:border-primary">
+                  <FileUp className="h-4 w-4" />
+                  Upload file
+                  <input type="file" accept=".txt,.csv,.json" onChange={(e) => handleFileTextRead(e, setFcRaw)} className="hidden" />
+                </label>
+              </div>
+              <textarea
+                rows={4}
+                value={fcRaw}
+                onChange={(e) => setFcRaw(e.target.value)}
+                placeholder="Question :: Answer"
+                className="w-full rounded-DEFAULT border border-outline-variant bg-surface-container-low p-3 font-mono text-[13px] text-on-surface"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                {fcStatus ? (
+                  <span className="font-label text-label-md text-success flex items-center gap-1.5">
+                    <CheckCircle2 className="h-4 w-4" /> {fcStatus}
+                  </span>
+                ) : (
+                  <span />
+                )}
+                <Button variant="secondary" onClick={handleParseFlashcards} disabled={!fcRaw.trim()}>
+                  Parse &amp; preview cards
+                </Button>
+              </div>
+              {fcPreview ? (
+                <div className="space-y-2 pt-3 border-t border-outline-variant/60">
+                  {fcPreview.map((card) => (
+                    <div key={card.id} className="rounded-sm border border-outline-variant bg-surface-container-low p-3">
+                      <p className="font-label text-label-md">{card.front}</p>
+                      <p className="font-body text-label-md text-on-surface-variant">{card.back}</p>
+                    </div>
+                  ))}
+                  <div className="flex justify-end gap-2">
+                    <Button variant="secondary" onClick={() => setFcPreview(null)}>Cancel</Button>
+                    <Button onClick={handleSaveFlashcards}>Save flashcards</Button>
+                  </div>
+                </div>
+              ) : null}
+
+              {topicFlashcards.length > 0 ? (
+                <div className="space-y-2 pt-3 border-t border-outline-variant/60">
+                  <p className="font-label text-label-md text-on-surface-variant">Saved Cards ({topicFlashcards.length})</p>
+                  {topicFlashcards.map((card) => (
+                    <div key={card.id} className="flex items-center justify-between gap-2 rounded-sm border border-outline-variant bg-surface-container-low px-3 py-2">
+                      <span className="font-body text-body-md text-on-surface truncate">{card.front}</span>
+                      <Button size="icon" variant="ghost" onClick={() => deleteFlashcard(card.id)}>
+                        <Trash2 className="h-4 w-4 text-error" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </Card>
+          ) : null}
+
+          {/* TAB 6: Topic Information */}
+          {activeTab === 'info' ? (
+            <Card className="space-y-4">
+              <h3 className="font-display text-title-lg text-on-surface">Topic Information</h3>
+              <Input
+                label="Topic title"
+                value={topic.title}
+                onChange={(e) => updateTopic(topic.id, { title: e.target.value })}
+              />
+              <Input
+                label="Summary"
+                value={topic.summary}
+                onChange={(e) => updateTopic(topic.id, { summary: e.target.value })}
+              />
+              <Input
+                label="Estimated read time (minutes)"
+                type="number"
+                min={1}
+                value={topic.readTimeMinutes}
+                onChange={(e) => updateTopic(topic.id, { readTimeMinutes: Number(e.target.value) || 15 })}
+              />
+            </Card>
+          ) : null}
+        </>
+      )}
     </div>
   );
 }

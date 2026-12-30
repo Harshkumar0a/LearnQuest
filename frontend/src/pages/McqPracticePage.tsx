@@ -1,9 +1,9 @@
-import { Clock, Flag, PenTool, Settings2 } from 'lucide-react';
+import { ArrowLeftRight, Clock, Flag, PenTool, Play, Settings2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { DigitalScratchpad } from '@/components/common/DigitalScratchpad';
 import { FocusShell } from '@/components/layout';
-import { Badge, Button, Card } from '@/components/ui';
+import { Badge, Button, Card, Input } from '@/components/ui';
 import { useLearnQuestStore } from '@/context/LearnQuestStore';
 import { useDocumentTitle } from '@/hooks/useDocumentTitle';
 import { cn } from '@/lib/cn';
@@ -18,33 +18,62 @@ function formatTimer(totalSeconds: number): string {
 export function McqPracticePage() {
   useDocumentTitle('MCQ Practice');
   const navigate = useNavigate();
-  const { state, startTest, updateAttemptState, submitActiveAttempt, playUiSound } = useLearnQuestStore();
+  const [searchParams] = useSearchParams();
+  const linkedTopicId = searchParams.get('topic') ?? '';
+  const { state, startTest, updateAttemptState, submitActiveAttempt, abandonActiveAttempt, playUiSound } = useLearnQuestStore();
   const [scratchpadOpen, setScratchpadOpen] = useState(false);
+  const [sessionActive, setSessionActive] = useState(Boolean(linkedTopicId));
 
-  // Auto-start a quick sample sprint if user visits /practice with no active attempt
+  // If opened from inside a Topic (?topic=...), skip the selector and start that topic's MCQs directly.
   useEffect(() => {
-    if (!state.activeAttempt && state.mcqs.length > 0) {
-      startTest({
-        id: 'quick-practice',
-        title: 'Quick Practice Sprint',
-        scopeType: 'syllabus',
-        testViewType: 'single',
-        questionCount: state.mcqs.length,
-        durationMinutes: Math.max(5, state.mcqs.length * 2),
-        positiveMarks: 4,
-        negativeMarks: 1,
-        shuffleQuestions: true,
-        shuffleOptions: false,
-        scratchpadEnabled: false,
-      });
+    if (!linkedTopicId) {
+      setSessionActive(false);
+      return;
     }
-  }, [startTest, state.activeAttempt, state.mcqs.length]);
+    if (state.activeAttempt?.config.topicId === linkedTopicId) {
+      setSessionActive(true);
+      return;
+    }
+    const found = state.topics.find((t) => t.id === linkedTopicId);
+    if (!found) return;
+    const topicMcqs = state.mcqs.filter((q) => q.topicId === found.id);
+    if (topicMcqs.length === 0) return;
+
+    startTest({
+      id: `topic-${found.id}-${Date.now()}`,
+      title: `${found.title} — Topic Quiz`,
+      scopeType: 'topic',
+      subjectId: found.subjectId,
+      moduleId: found.moduleId,
+      topicId: found.id,
+      testViewType: 'single',
+      questionCount: topicMcqs.length,
+      durationMinutes: Math.max(5, topicMcqs.length * 2),
+      positiveMarks: 4,
+      negativeMarks: 1,
+      shuffleQuestions: true,
+      shuffleOptions: true,
+      scratchpadEnabled: false,
+    });
+    setSessionActive(true);
+  }, [linkedTopicId, startTest, state.activeAttempt?.config.topicId, state.mcqs, state.topics]);
+
+  // Mandatory 3-level pre-test hierarchy selector (no auto-started random quiz)
+  const [selectedSubjectId, setSelectedSubjectId] = useState('');
+  const [selectedModuleId, setSelectedModuleId] = useState('');
+  const [selectedTopicId, setSelectedTopicId] = useState('');
+  const [shuffleQuestions, setShuffleQuestions] = useState(true);
+  const [shuffleOptions, setShuffleOptions] = useState(true);
+  const [negativeMarks, setNegativeMarks] = useState(1);
+  const [durationMinutes, setDurationMinutes] = useState(15);
+  const [questionCount, setQuestionCount] = useState(20);
+  const [testViewType, setTestViewType] = useState<'single' | 'all'>('single');
 
   const attempt = state.activeAttempt;
 
-  // Countdown timer
+  // Countdown timer (only ticks while session is active)
   useEffect(() => {
-    if (!attempt) return;
+    if (!attempt || !sessionActive) return;
     const interval = window.setInterval(() => {
       if (attempt.remainingSeconds <= 1) {
         window.clearInterval(interval);
@@ -55,19 +84,240 @@ export function McqPracticePage() {
       }
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [attempt, navigate, submitActiveAttempt, updateAttemptState]);
+  }, [attempt, navigate, sessionActive, submitActiveAttempt, updateAttemptState]);
 
-  if (!attempt) {
+  if (!attempt || !sessionActive) {
+    const modules = state.modules
+      .filter((m) => m.subjectId === selectedSubjectId)
+      .sort((a, b) => a.order - b.order);
+    const topics = state.topics
+      .filter((t) => t.moduleId === selectedModuleId)
+      .sort((a, b) => a.order - b.order);
+    const selectedTopic = topics.find((t) => t.id === selectedTopicId) ?? null;
+    const topicMcqs = selectedTopicId
+      ? state.mcqs.filter((q) => q.topicId === selectedTopicId)
+      : [];
+    const effectiveCount = Math.min(questionCount, topicMcqs.length);
+
+    const handleStartSelectedTopicTest = () => {
+      if (!selectedTopic || topicMcqs.length === 0) return;
+      startTest({
+        id: `topic-${selectedTopic.id}-${Date.now()}`,
+        title: `${selectedTopic.title} — Practice Test`,
+        scopeType: 'topic',
+        subjectId: selectedSubjectId,
+        moduleId: selectedModuleId,
+        topicId: selectedTopicId,
+        testViewType,
+        questionCount: Math.max(1, effectiveCount),
+        durationMinutes: Math.max(1, durationMinutes),
+        positiveMarks: 4,
+        negativeMarks: Math.max(0, negativeMarks),
+        shuffleQuestions,
+        shuffleOptions,
+        scratchpadEnabled: false,
+      });
+      playUiSound('click');
+      setSessionActive(true);
+    };
+
     return (
-      <FocusShell subtitle="MCQ Engine" title="No questions available" backTo="/">
-        <Card className="text-center py-12 space-y-4">
-          <p className="font-body text-body-md text-on-surface-variant">
-            Import MCQs in Content Management to start a test.
-          </p>
-          <Link to="/content">
-            <Button>Go to Content Management</Button>
-          </Link>
-        </Card>
+      <FocusShell subtitle="MCQ Practice" title="Select Topic to Start Test" backTo="/">
+        <div className="max-w-3xl mx-auto space-y-gutter-lg">
+          {attempt ? (
+            <Card variant="tonal" className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <Badge variant="amber">Paused test</Badge>
+                <p className="font-label text-label-lg text-on-surface mt-1">{attempt.config.title}</p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button size="sm" variant="secondary" onClick={abandonActiveAttempt}>
+                  Discard
+                </Button>
+                <Button size="sm" onClick={() => setSessionActive(true)}>
+                  Resume test
+                </Button>
+              </div>
+            </Card>
+          ) : null}
+          <Card className="space-y-5">
+            <div>
+              <h2 className="font-display text-headline-md text-on-surface">
+                Choose Subject → Module → Topic
+              </h2>
+              <p className="font-body text-body-md text-on-surface-variant mt-1">
+                Tests never auto-start with random questions. Select a specific topic first.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="space-y-1.5">
+                <label htmlFor="mcq-subject" className="font-label text-label-md text-on-surface">
+                  1. Subject
+                </label>
+                <select
+                  id="mcq-subject"
+                  value={selectedSubjectId}
+                  onChange={(e) => {
+                    setSelectedSubjectId(e.target.value);
+                    setSelectedModuleId('');
+                    setSelectedTopicId('');
+                  }}
+                  className="w-full h-11 rounded-DEFAULT border border-outline-variant bg-surface-container-low px-3 font-body text-body-md text-on-surface"
+                >
+                  <option value="">Select subject...</option>
+                  {state.subjects.map((sub) => (
+                    <option key={sub.id} value={sub.id}>
+                      {sub.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="mcq-module" className="font-label text-label-md text-on-surface">
+                  2. Module
+                </label>
+                <select
+                  id="mcq-module"
+                  value={selectedModuleId}
+                  disabled={!selectedSubjectId}
+                  onChange={(e) => {
+                    setSelectedModuleId(e.target.value);
+                    setSelectedTopicId('');
+                  }}
+                  className="w-full h-11 rounded-DEFAULT border border-outline-variant bg-surface-container-low px-3 font-body text-body-md text-on-surface disabled:opacity-50"
+                >
+                  <option value="">{selectedSubjectId ? 'Select module...' : 'Select subject first'}</option>
+                  {modules.map((mod) => (
+                    <option key={mod.id} value={mod.id}>
+                      {mod.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="mcq-topic" className="font-label text-label-md text-on-surface">
+                  3. Topic
+                </label>
+                <select
+                  id="mcq-topic"
+                  value={selectedTopicId}
+                  disabled={!selectedModuleId}
+                  onChange={(e) => setSelectedTopicId(e.target.value)}
+                  className="w-full h-11 rounded-DEFAULT border border-outline-variant bg-surface-container-low px-3 font-body text-body-md text-on-surface disabled:opacity-50"
+                >
+                  <option value="">{selectedModuleId ? 'Select topic...' : 'Select module first'}</option>
+                  {topics.map((top) => (
+                    <option key={top.id} value={top.id}>
+                      {top.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {selectedTopic ? (
+              <div className="space-y-4 pt-4 border-t border-outline-variant/60">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-label text-label-lg text-on-surface">
+                    {selectedTopic.title}
+                  </p>
+                  <Badge variant={topicMcqs.length > 0 ? 'success' : 'warning'}>
+                    {topicMcqs.length} MCQ(s) available
+                  </Badge>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <Input
+                    label="Question count"
+                    type="number"
+                    min={1}
+                    max={Math.max(1, topicMcqs.length)}
+                    value={questionCount}
+                    onChange={(e) => setQuestionCount(Number(e.target.value) || 1)}
+                  />
+                  <Input
+                    label="Duration (mins)"
+                    type="number"
+                    min={1}
+                    max={240}
+                    value={durationMinutes}
+                    onChange={(e) => setDurationMinutes(Number(e.target.value) || 1)}
+                  />
+                  <Input
+                    label="Negative marking (−)"
+                    type="number"
+                    step="0.25"
+                    min={0}
+                    value={negativeMarks}
+                    onChange={(e) => setNegativeMarks(Number(e.target.value) || 0)}
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex flex-wrap gap-4">
+                    <label className="inline-flex items-center gap-2 font-body text-body-md text-on-surface">
+                      <input
+                        type="checkbox"
+                        checked={shuffleQuestions}
+                        onChange={(e) => setShuffleQuestions(e.target.checked)}
+                      />
+                      Shuffle questions
+                    </label>
+                    <label className="inline-flex items-center gap-2 font-body text-body-md text-on-surface">
+                      <input
+                        type="checkbox"
+                        checked={shuffleOptions}
+                        onChange={(e) => setShuffleOptions(e.target.checked)}
+                      />
+                      Shuffle options (ON by default)
+                    </label>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant={testViewType === 'single' ? 'primary' : 'secondary'}
+                      onClick={() => setTestViewType('single')}
+                    >
+                      Type 1
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant={testViewType === 'all' ? 'primary' : 'secondary'}
+                      onClick={() => setTestViewType('all')}
+                    >
+                      Type 2
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                  <Link to="/content">
+                    <Button variant="ghost" size="sm">
+                      Import MCQs for this topic
+                    </Button>
+                  </Link>
+                  <Button
+                    size="lg"
+                    leftIcon={<Play className="h-4 w-4" />}
+                    disabled={effectiveCount === 0}
+                    onClick={handleStartSelectedTopicTest}
+                  >
+                    Start Test ({effectiveCount} Qs)
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+          </Card>
+
+          <div className="text-center">
+            <Link to="/tests/setup" className="font-label text-label-md text-primary hover:underline">
+              Need a Full Module or Full Syllabus test? Open Test Setup →
+            </Link>
+          </div>
+        </div>
       </FocusShell>
     );
   }
@@ -104,7 +354,7 @@ export function McqPracticePage() {
     <FocusShell
       subtitle={`${config.scopeType.toUpperCase()} · +${config.positiveMarks} / −${config.negativeMarks}`}
       title={config.title}
-      backTo="/"
+      backTo={linkedTopicId ? `/topics/${linkedTopicId}` : '/'}
       utilitySlot={
         <div className="flex items-center gap-2">
           <Badge variant={remainingSeconds < 60 ? 'error' : 'neutral'}>
@@ -118,6 +368,14 @@ export function McqPracticePage() {
             onClick={() => setScratchpadOpen((prev) => !prev)}
           >
             <span className="hidden sm:inline">Scratchpad</span>
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            leftIcon={<ArrowLeftRight className="h-3.5 w-3.5" />}
+            onClick={() => setSessionActive(false)}
+          >
+            <span className="hidden sm:inline">Change Topic</span>
           </Button>
           <Link to="/tests/setup" className="hidden md:inline-flex">
             <Button size="icon" variant="ghost" title="Test setup">

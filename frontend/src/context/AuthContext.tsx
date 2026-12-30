@@ -1,7 +1,8 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { env } from '@/lib/env';
 import { supabase } from '@/lib/supabase';
 import { authService } from '@/services';
+import { disconnectGoogleDrive } from '@/services/googleDriveService';
 import type { UserProfile } from '@/types';
 
 interface AuthContextValue {
@@ -77,11 +78,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return { requiresEmailVerification: result.requiresEmailVerification };
   };
 
-  const signOut = async () => {
+  const signOut = useCallback(async () => {
     setError(null);
-    await authService.signOut();
-    setUser(null);
-  };
+    try {
+      await disconnectGoogleDrive();
+    } catch {
+      // Ignore revoke errors during logout so session always clears
+    }
+    try {
+      await authService.signOut();
+    } finally {
+      setUser(null);
+      try {
+        window.sessionStorage.clear();
+        window.localStorage.removeItem('learnquest_scratchpad_draft_v1');
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }, []);
 
   return (
     <AuthContext.Provider

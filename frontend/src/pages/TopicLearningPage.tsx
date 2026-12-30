@@ -86,10 +86,10 @@ export function TopicLearningPage() {
       positiveMarks: 4,
       negativeMarks: 1,
       shuffleQuestions: true,
-      shuffleOptions: false,
+      shuffleOptions: true,
       scratchpadEnabled: false,
     });
-    if (attempt) navigate('/practice');
+    if (attempt) navigate(`/practice?topic=${encodeURIComponent(topic.id)}`);
   };
 
   return (
@@ -290,8 +290,8 @@ export function TopicLearningPage() {
               </p>
             </div>
           </div>
-          <Link to="/flashcards">
-            <Button>Open flashcard revision</Button>
+          <Link to={`/flashcards?topic=${encodeURIComponent(topic.id)}`}>
+            <Button disabled={topicCards.length === 0}>Open flashcard revision</Button>
           </Link>
         </Card>
       ) : null}
